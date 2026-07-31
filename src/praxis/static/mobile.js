@@ -1,0 +1,1381 @@
+globalThis.PraxisBoot?.mark("mobile_started");
+
+const unavailableHaptics = Object.freeze({
+  trigger() { return false; },
+  attach() {},
+  attachSurface() { return null; },
+  cancel() {},
+});
+const mobileHaptics = globalThis.PraxisHaptics?.haptics || unavailableHaptics;
+const createHapticRateLimiter =
+  globalThis.PraxisHaptics?.createRateLimiter ||
+  (() => Object.freeze({ trigger() { return false; }, reset() {} }));
+const STORAGE_KEY = "praxis.device.v1";
+const LEGACY_STORAGE_KEY = ["local", "deck.device.v1"].join("");
+
+const state = {
+  credentials: null,
+  sessionToken: null,
+  bootstrap: null,
+  ws: null,
+  reconnectTimer: null,
+  heartbeatTimer: null,
+  activeWorkspaceId: null,
+  feedback: [],
+  pending: new Map(),
+  actionRequests: new Map(),
+  latestStateRequest: new Map(),
+  visible: !document.hidden,
+  sensorStops: new Map(),
+};
+
+const $ = (selector) => document.querySelector(selector);
+const workspaceEl = $("#workspace");
+const tabsEl = $("#workspaceTabs");
+const connectionScreen = $("#connectionScreen");
+const connectionTitle = $("#connectionTitle");
+const connectionMessage = $("#connectionMessage");
+const retryButton = $("#retryButton");
+const forgetButton = $("#forgetButton");
+const profileDialog = $("#profileDialog");
+const questionDialog = $("#questionDialog");
+
+function syncVisibleViewport() {
+  const height = window.visualViewport?.height || window.innerHeight;
+  document.documentElement.style.setProperty("--app-viewport-height", `${Math.round(height)}px`);
+}
+
+syncVisibleViewport();
+window.visualViewport?.addEventListener("resize", syncVisibleViewport);
+window.visualViewport?.addEventListener("scroll", syncVisibleViewport);
+window.addEventListener("resize", syncVisibleViewport);
+
+function uid(prefix = "req") {
+  if (globalThis.crypto?.randomUUID) return `${prefix}_${crypto.randomUUID()}`;
+  return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+}
+
+function loadCredentials() {
+  try {
+    const current = localStorage.getItem(STORAGE_KEY);
+    const legacy = current ? null : localStorage.getItem(LEGACY_STORAGE_KEY);
+    const credentials = JSON.parse(current || legacy || "null");
+    if (credentials && legacy) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(credentials));
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+    }
+    return credentials;
+  } catch {
+    return null;
+  }
+}
+
+function saveCredentials(credentials) {
+  state.credentials = credentials;
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(credentials));
+}
+
+function clearCredentials() {
+  state.credentials = null;
+  state.sessionToken = null;
+  localStorage.removeItem(STORAGE_KEY);
+  localStorage.removeItem(LEGACY_STORAGE_KEY);
+}
+
+function platformName() {
+  const ua = navigator.userAgent;
+  if (/iPhone|iPad|iPod/i.test(ua)) return "iPhone / iPad";
+  if (/Android/i.test(ua)) return "Android";
+  return navigator.platform || "Mobile browser";
+}
+
+function deviceName() {
+  if (/iPhone/i.test(navigator.userAgent)) return "iPhone";
+  if (/iPad/i.test(navigator.userAgent)) return "iPad";
+  if (/Android/i.test(navigator.userAgent)) return "Android端末";
+  return "モバイル端末";
+}
+
+async function api(path, options = {}) {
+  const headers = new Headers(options.headers || {});
+  if (state.sessionToken) headers.set("Authorization", `Bearer ${state.sessionToken}`);
+  if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const response = await fetch(path, { ...options, headers });
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    try {
+      const payload = await response.json();
+      message = payload.detail || payload.message || message;
+    } catch {}
+    throw new Error(message);
+  }
+  const type = response.headers.get("content-type") || "";
+  return type.includes("application/json") ? response.json() : response;
+}
+
+async function resume() {
+  if (!state.credentials?.device_id || !state.credentials?.device_secret) return false;
+  const payload = await api("/api/resume", {
+    method: "POST",
+    body: JSON.stringify({
+      device_id: state.credentials.device_id,
+      device_secret: state.credentials.device_secret,
+    }),
+  });
+  state.sessionToken = payload.session_token;
+  return true;
+}
+
+async function pair(pairToken) {
+  const payload = await api("/api/pair", {
+    method: "POST",
+    body: JSON.stringify({
+      pair_token: pairToken,
+      device_name: deviceName(),
+      platform: platformName(),
+      user_agent: navigator.userAgent,
+    }),
+  });
+  state.sessionToken = payload.session_token;
+  saveCredentials({
+    device_id: payload.device_id,
+    device_secret: payload.device_secret,
+    server_name: location.host,
+  });
+}
+
+function showConnection(title, message, { retry = false, forget = false } = {}) {
+  connectionTitle.textContent = title;
+  connectionMessage.textContent = message;
+  retryButton.hidden = !retry;
+  forgetButton.hidden = !forget;
+  connectionScreen.classList.remove("hidden");
+  $("#connectionDot").classList.remove("connected");
+}
+
+function hideConnection() {
+  connectionScreen.classList.add("hidden");
+  $("#connectionDot").classList.add("connected");
+}
+
+async function initialize() {
+  globalThis.PraxisBoot?.mark("initialize_started");
+  showConnection("PCへ接続しています", "同じネットワーク上のPraxisを確認しています。");
+  state.credentials = loadCredentials();
+  const pairToken = new URLSearchParams(location.search).get("t");
+  try {
+    let resumed = false;
+    if (state.credentials) {
+      try {
+        resumed = await resume();
+      } catch {
+        resumed = false;
+      }
+    }
+    if (!resumed) {
+      if (!pairToken) {
+        showConnection("ペアリングが必要です", "PCのPraxis設定画面に表示されたQRコードを読み取ってください。", { retry: true, forget: Boolean(state.credentials) });
+        return;
+      }
+      globalThis.PraxisBoot?.mark("pair_request");
+      await pair(pairToken);
+      globalThis.PraxisBoot?.mark("pair_complete");
+    }
+    history.replaceState(null, "", location.pathname);
+    const bootstrap = await api("/api/mobile/bootstrap");
+    globalThis.PraxisBoot?.mark("bootstrap_complete");
+    applyBootstrap(bootstrap);
+    connectWebSocket();
+  } catch (error) {
+    showConnection("接続できませんでした", String(error.message || error), { retry: true, forget: Boolean(state.credentials) });
+  }
+}
+
+function applyBootstrap(payload) {
+  state.bootstrap = payload;
+  $("#serverName").textContent = payload.server.name;
+  const activeProfile = currentProfile();
+  if (!activeProfile && payload.profiles.length) {
+    payload.device.active_profile_id = payload.profiles[0].id;
+  }
+  const workspaceIds = currentProfile()?.workspaces.map((item) => item.id) || [];
+  if (!workspaceIds.includes(state.activeWorkspaceId)) state.activeWorkspaceId = workspaceIds[0] || null;
+  renderAll();
+  hideConnection();
+}
+
+function currentProfile() {
+  if (!state.bootstrap) return null;
+  return state.bootstrap.profiles.find((item) => item.id === state.bootstrap.device.active_profile_id) || state.bootstrap.profiles[0] || null;
+}
+
+function currentWorkspace() {
+  const profile = currentProfile();
+  return profile?.workspaces.find((item) => item.id === state.activeWorkspaceId) || profile?.workspaces[0] || null;
+}
+
+function presetMap() {
+  return new Map((state.bootstrap?.action_presets || []).map((item) => [item.id, item]));
+}
+
+function renderAll() {
+  if (!state.bootstrap) return;
+  renderProfileButton();
+  renderWorkspaceTabs();
+  renderWorkspace();
+  updateStatefulControls();
+  mobileHaptics.attach(document);
+}
+
+function updateStatefulControls() {
+  const pcState = state.bootstrap?.state || {};
+  document.querySelectorAll(".action-tile[data-action-type]").forEach((button) => {
+    let active = false;
+    let known = false;
+    if (button.dataset.actionType === "recording.toggle" && typeof pcState.recording === "boolean") {
+      active = pcState.recording; known = true;
+    } else if (button.dataset.actionType === "audio.mute_toggle" && typeof pcState.muted === "boolean") {
+      active = pcState.muted; known = true;
+    }
+    button.classList.toggle("active", known && active);
+    if (button.hasAttribute("aria-pressed")) button.setAttribute("aria-pressed", String(known && active));
+  });
+
+  const volume = Number(pcState.volume);
+  if (Number.isFinite(volume)) {
+    document.querySelectorAll('[data-state-key="volume"]').forEach((card) => {
+      if (card.dataset.interacting === "true") return;
+      const range = card.querySelector('input[type="range"]');
+      const output = card.querySelector("output");
+      if (range) { range.value = String(volume); if (output) output.textContent = String(volume); }
+      card.querySelector(".dial")?._setStateValue?.(volume);
+    });
+  }
+}
+
+function renderProfileButton() {
+  const profile = currentProfile();
+  $("#profileName").textContent = profile?.name || "プロファイルなし";
+  $("#profileButton").disabled = !profile || state.bootstrap.profiles.length < 2;
+  const list = $("#profileList");
+  list.replaceChildren();
+  for (const item of state.bootstrap.profiles) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `selection-item${item.id === profile?.id ? " active" : ""}`;
+    button.textContent = item.name;
+    button.addEventListener("click", () => selectProfile(item.id));
+    list.append(button);
+  }
+}
+
+function renderWorkspaceTabs() {
+  const profile = currentProfile();
+  tabsEl.replaceChildren();
+  if (!profile || profile.workspaces.length <= 1) {
+    tabsEl.hidden = true;
+    return;
+  }
+  tabsEl.hidden = false;
+  for (const item of profile.workspaces) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `workspace-tab${item.id === state.activeWorkspaceId ? " active" : ""}`;
+    button.innerHTML = `<span class="tab-glyph" aria-hidden="true">${iconMarkup(item.icon)}</span><span>${escapeHtml(item.name)}</span>`;
+    button.addEventListener("click", () => {
+      stopAllSensors();
+      state.activeWorkspaceId = item.id;
+      renderAll();
+      workspaceEl.focus({ preventScroll: true });
+    });
+    tabsEl.append(button);
+  }
+}
+
+function renderWorkspace() {
+  const workspace = currentWorkspace();
+  workspaceEl.replaceChildren();
+  $("#workspaceTitle").textContent = workspace?.name || "ワークスペースなし";
+  if (!workspace) {
+    const empty = document.createElement("div");
+    empty.className = "component-card size-full";
+    empty.innerHTML = "<p>PC側でプロファイルとワークスペースを設定してください。</p>";
+    workspaceEl.append(empty);
+    return;
+  }
+  const presets = presetMap();
+  let visibleCount = 0;
+  for (const component of workspace.components) {
+    const element = renderComponent(component, presets);
+    if (element) {
+      element.classList.add(`size-${component.size || "medium"}`);
+      workspaceEl.append(element);
+      visibleCount += 1;
+    }
+  }
+  if (!visibleCount) {
+    const empty = document.createElement("div");
+    empty.className = "component-card size-full";
+    empty.innerHTML = "<p>この端末とPCの組み合わせで利用できる部品がありません。</p>";
+    workspaceEl.append(empty);
+  }
+}
+
+function renderComponent(component, presets) {
+  switch (component.type) {
+    case "button": return renderButton(component, presets.get(component.config.action_preset_id));
+    case "touchpad": return renderTouchpad(component);
+    case "slider": return renderSlider(component, presets.get(component.config.action_preset_id));
+    case "dial": return renderDial(component, presets.get(component.config.action_preset_id));
+    case "transfer": return renderTransfer(component);
+    case "joystick": return renderJoystick(component);
+    case "sensor": return renderSensor(component);
+    case "feedback": return renderFeedback(component);
+    default: return null;
+  }
+}
+
+function hasPermission(permission) {
+  return state.bootstrap?.device.permissions.includes(permission);
+}
+
+function actionAvailable(preset) {
+  if (!preset || !preset.enabled) return false;
+  if (preset.required_permission && !hasPermission(preset.required_permission)) return false;
+  return Boolean(preset.support?.supported);
+}
+
+function renderButton(component, preset) {
+  if (!actionAvailable(preset)) {
+    if (state.bootstrap.server.hide_unsupported) return null;
+    return unsupportedCard(component.label, preset?.support?.reason || "この操作は利用できません。");
+  }
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "action-tile";
+  button.dataset.actionType = preset.action_type;
+  button.dataset.presetId = preset.id;
+  button.style.setProperty("--hold-duration", `${component.config.hold_ms || 800}ms`);
+  button.innerHTML = `<span class="tile-icon" aria-hidden="true">${iconMarkup(component.icon)}</span><span class="tile-label">${escapeHtml(component.label || preset.name)}</span><span class="hold-progress"></span>`;
+  const interaction = component.config.interaction || "tap";
+  if (interaction === "toggle") button.setAttribute("aria-pressed", "false");
+  if (interaction === "long_press") attachLongPress(button, () => sendAction(preset.id));
+  else button.addEventListener("click", () => sendAction(preset.id));
+  return button;
+}
+
+function attachLongPress(button, callback) {
+  let timer = null;
+  let completed = false;
+  const start = (event) => {
+    event.preventDefault();
+    completed = false;
+    button.classList.add("holding");
+    timer = setTimeout(() => {
+      completed = true;
+      mobileHaptics.trigger("success");
+      callback();
+      button.classList.remove("holding");
+    }, Number.parseInt(getComputedStyle(button).getPropertyValue("--hold-duration")) || 800);
+  };
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = null;
+    button.classList.remove("holding");
+    if (!completed) mobileHaptics.trigger("selection");
+  };
+  button.addEventListener("pointerdown", start);
+  button.addEventListener("pointerup", cancel);
+  button.addEventListener("pointercancel", cancel);
+  button.addEventListener("pointerleave", cancel);
+}
+
+function renderTouchpad(component) {
+  if (!hasPermission("input.pointer") || !state.bootstrap.capabilities.pointer_input?.supported) {
+    return state.bootstrap.server.hide_unsupported ? null : unsupportedCard(component.label, state.bootstrap.capabilities.pointer_input?.reason || "ポインター入力を利用できません。");
+  }
+  const card = document.createElement("section");
+  card.className = "component-card touchpad";
+  card.setAttribute("aria-label", component.label || "トラックパッド");
+  let rotation = normalizeTrackpadRotation(component.config.rotation_degrees);
+  card.innerHTML = `
+    <div class="trackpad-toolbar">
+      <output data-trackpad-rotation>向き ${rotation}°</output>
+      <button type="button" data-trackpad-rotate aria-label="操作方向を90度回転">90°回転</button>
+      <button type="button" data-trackpad-maximize aria-pressed="false">最大化</button>
+    </div>
+    <div class="touchpad-instruction"><strong>1本指</strong> カーソル・タップ・長押しドラッグ<br><strong>2本指</strong> スクロール・タップで右クリック</div>`;
+  const rotationOutput = card.querySelector("[data-trackpad-rotation]");
+  const rotateButton = card.querySelector("[data-trackpad-rotate]");
+  const maximizeButton = card.querySelector("[data-trackpad-maximize]");
+  rotateButton.addEventListener("click", () => {
+    rotation = (rotation + 90) % 360;
+    rotationOutput.textContent = `向き ${rotation}°`;
+  });
+  maximizeButton.addEventListener("click", () => {
+    const maximized = card.classList.toggle("maximized");
+    maximizeButton.textContent = maximized ? "元に戻す" : "最大化";
+    maximizeButton.setAttribute("aria-pressed", String(maximized));
+  });
+  attachTouchpad(card, component.config, () => rotation);
+  return card;
+}
+
+function normalizeTrackpadRotation(value) {
+  const rotation = Number(value);
+  return [0, 90, 180, 270].includes(rotation) ? rotation : 0;
+}
+
+function rotateTrackpadDelta(dx, dy, rotation) {
+  if (rotation === 90) return { x: -dy, y: dx };
+  if (rotation === 180) return { x: -dx, y: -dy };
+  if (rotation === 270) return { x: dy, y: -dx };
+  return { x: dx, y: dy };
+}
+
+function attachTouchpad(element, config, getRotation = () => 0) {
+  // A native switch overlay enables iPhone haptics, but WebKit throttles drag events on form
+  // controls. The trackpad uses the plain surface so pointer motion stays responsive.
+  const interactionTarget = element;
+  const pointers = new Map();
+  let gestureStart = 0;
+  let gestureMaxPointers = 0;
+  let gestureCancelled = false;
+  let moved = 0;
+  let dragTimer = null;
+  let dragging = false;
+  let lastCenter = null;
+  let moveFrame = null;
+  let moveTimer = null;
+  let pendingMoveX = 0;
+  let pendingMoveY = 0;
+  let interpolationSlices = 0;
+  let inertiaFrame = null;
+  let inertiaLastOutputAt = 0;
+  let inertiaPredictedX = 0;
+  let inertiaPredictedY = 0;
+  let pointerVelocityX = 0;
+  let pointerVelocityY = 0;
+  let inertiaStepCount = 0;
+  let inertiaMaxAge = 0;
+  let motionEventCount = 0;
+  let motionSendCount = 0;
+  let motionLastEventAt = 0;
+  let motionMaxGap = 0;
+  const interpolationMs = Math.max(0, Math.min(Number(config.interpolation_ms ?? 8) || 0, 32));
+  const interpolationSliceMs = Math.max(4, interpolationMs / 2);
+  const inertiaDelayMs = Math.max(4, Math.min(Number(config.inertia_delay_ms ?? 24) || 24, 64));
+  const inertiaDurationMs = Math.max(0, Math.min(Number(config.inertia_ms ?? 96) || 0, 200));
+
+  const sendPointerPacket = (dx, dy) => {
+    motionSendCount += 1;
+    return send({
+      type: "pointer_move",
+      dx,
+      dy,
+      sensitivity: config.sensitivity || 1,
+      acceleration: config.acceleration ?? 0.15,
+    });
+  };
+
+  const clearMoveSchedule = () => {
+    if (moveFrame !== null) cancelAnimationFrame(moveFrame);
+    moveFrame = null;
+    if (moveTimer !== null) clearTimeout(moveTimer);
+    moveTimer = null;
+  };
+  const schedulePointerFlush = () => {
+    if (moveFrame !== null || moveTimer !== null) return;
+    moveTimer = setTimeout(() => {
+      moveTimer = null;
+      flushPointerMove();
+    }, interpolationSliceMs);
+  };
+  const flushPointerMove = (force = false) => {
+    clearMoveSchedule();
+    if (!pendingMoveX && !pendingMoveY) {
+      interpolationSlices = 0;
+      return;
+    }
+    if (!force && state.ws?.readyState === WebSocket.OPEN && state.ws.bufferedAmount > 2048) {
+      moveFrame = requestAnimationFrame(() => flushPointerMove());
+      return;
+    }
+
+    const slices = force ? 1 : Math.max(1, interpolationSlices);
+    const sendX = pendingMoveX / slices;
+    const sendY = pendingMoveY / slices;
+    pendingMoveX -= sendX;
+    pendingMoveY -= sendY;
+    interpolationSlices = force ? 0 : slices - 1;
+    if (Math.abs(pendingMoveX) < 0.001) pendingMoveX = 0;
+    if (Math.abs(pendingMoveY) < 0.001) pendingMoveY = 0;
+    sendPointerPacket(sendX, sendY);
+    if (pendingMoveX || pendingMoveY) schedulePointerFlush();
+  };
+  const queuePointerMove = (dx, dy) => {
+    if (!dx && !dy) return;
+    if (
+      state.ws?.readyState === WebSocket.OPEN &&
+      state.ws.bufferedAmount < 512
+    ) {
+      const magnitude = Math.hypot(dx, dy);
+      if (interpolationMs <= 0 || magnitude < 1.25) {
+        sendPointerPacket(dx, dy);
+        return;
+      }
+
+      // Preserve a responsive leading edge, then distribute the remainder over
+      // two short timer slices. This smooths sparse Safari pointer events without
+      // introducing the long tail of a conventional moving-average filter.
+      const immediateRatio = magnitude >= 8 ? 0.5 : 0.6;
+      sendPointerPacket(dx * immediateRatio, dy * immediateRatio);
+      pendingMoveX += dx * (1 - immediateRatio);
+      pendingMoveY += dy * (1 - immediateRatio);
+      interpolationSlices = Math.max(interpolationSlices, 2);
+      schedulePointerFlush();
+      return;
+    }
+    pendingMoveX += dx;
+    pendingMoveY += dy;
+    interpolationSlices = 1;
+    if (moveFrame === null && moveTimer === null) {
+      moveFrame = requestAnimationFrame(() => flushPointerMove());
+    }
+  };
+
+  const cancelInertiaFrame = () => {
+    if (inertiaFrame !== null) cancelAnimationFrame(inertiaFrame);
+    inertiaFrame = null;
+    inertiaLastOutputAt = 0;
+  };
+  const resetInertia = () => {
+    cancelInertiaFrame();
+    inertiaPredictedX = 0;
+    inertiaPredictedY = 0;
+    pointerVelocityX = 0;
+    pointerVelocityY = 0;
+  };
+  const updatePointerVelocity = (dx, dy, elapsedMs) => {
+    if (!(elapsedMs > 0)) return;
+    const sampleX = dx / elapsedMs;
+    const sampleY = dy / elapsedMs;
+    const blend = elapsedMs > 50 ? 0.75 : 0.55;
+    pointerVelocityX += (sampleX - pointerVelocityX) * blend;
+    pointerVelocityY += (sampleY - pointerVelocityY) * blend;
+    const speed = Math.hypot(pointerVelocityX, pointerVelocityY);
+    if (speed > 2.5) {
+      pointerVelocityX *= 2.5 / speed;
+      pointerVelocityY *= 2.5 / speed;
+    }
+  };
+  const runInertia = (now) => {
+    inertiaFrame = null;
+    if (
+      inertiaDurationMs <= 0 ||
+      pointers.size !== 1 ||
+      gestureMaxPointers !== 1 ||
+      !motionLastEventAt
+    ) return;
+
+    const gapMs = now - motionLastEventAt;
+    const inertiaAge = gapMs - inertiaDelayMs;
+    if (inertiaAge > 0 && inertiaAge <= inertiaDurationMs) {
+      const intervalStart = motionLastEventAt + inertiaDelayMs;
+      const elapsedMs = Math.min(32, Math.max(0, now - (inertiaLastOutputAt || intervalStart)));
+      const progress = Math.min(1, inertiaAge / inertiaDurationMs);
+      const decay = progress < 0.5 ? 1 : (1 - progress) * 2;
+      const dx = pointerVelocityX * elapsedMs * decay;
+      const dy = pointerVelocityY * elapsedMs * decay;
+      if (Math.hypot(dx, dy) >= 0.05) {
+        inertiaPredictedX += dx;
+        inertiaPredictedY += dy;
+        inertiaStepCount += 1;
+        inertiaMaxAge = Math.max(inertiaMaxAge, inertiaAge);
+        queuePointerMove(dx, dy);
+      }
+      inertiaLastOutputAt = now;
+    }
+    if (gapMs < inertiaDelayMs + inertiaDurationMs) {
+      inertiaFrame = requestAnimationFrame(runInertia);
+    }
+  };
+  const startInertiaWatch = () => {
+    if (inertiaDurationMs <= 0 || inertiaFrame !== null) return;
+    inertiaFrame = requestAnimationFrame(runInertia);
+  };
+  const reconcileInertia = (dx, dy) => {
+    cancelInertiaFrame();
+    if (!inertiaPredictedX && !inertiaPredictedY) return { x: dx, y: dy };
+    // Scheduled interpolation pieces belong to the prediction too. Commit them
+    // before reconciling so the real touch coordinate remains the source of truth.
+    flushPointerMove(true);
+    const corrected = {
+      x: dx - inertiaPredictedX,
+      y: dy - inertiaPredictedY,
+    };
+    inertiaPredictedX = 0;
+    inertiaPredictedY = 0;
+    return corrected;
+  };
+
+  const center = () => {
+    const values = [...pointers.values()];
+    if (!values.length) return null;
+    return {
+      x: values.reduce((sum, item) => sum + item.x, 0) / values.length,
+      y: values.reduce((sum, item) => sum + item.y, 0) / values.length,
+    };
+  };
+  const releaseDrag = () => {
+    clearTimeout(dragTimer);
+    dragTimer = null;
+    if (dragging) send({ type: "pointer_up", button: "left" });
+    dragging = false;
+    element.classList.remove("dragging");
+  };
+
+  interactionTarget.addEventListener("pointerdown", (event) => {
+    if (pointers.size >= 2) return;
+    resetInertia();
+    flushPointerMove(true);
+    const newGesture = pointers.size === 0;
+    interactionTarget.setPointerCapture(event.pointerId);
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY });
+    if (newGesture) {
+      gestureStart = performance.now();
+      gestureMaxPointers = 1;
+      gestureCancelled = false;
+      moved = 0;
+      motionEventCount = 0;
+      motionSendCount = 0;
+      motionLastEventAt = 0;
+      motionMaxGap = 0;
+      inertiaStepCount = 0;
+      inertiaMaxAge = 0;
+    } else {
+      gestureMaxPointers = 2;
+    }
+    lastCenter = center();
+    if (gestureMaxPointers === 1) {
+      dragTimer = setTimeout(() => {
+        if (moved < 8 && pointers.size === 1 && gestureMaxPointers === 1) {
+          dragging = true;
+          element.classList.add("dragging");
+          send({ type: "pointer_down", button: "left" });
+          mobileHaptics.trigger("light");
+        }
+      }, config.hold_to_drag_ms || 320);
+    } else {
+      releaseDrag();
+    }
+  });
+
+  const updatePointerMotion = (event) => {
+    const item = pointers.get(event.pointerId);
+    if (!item) return;
+    const eventAt = performance.now();
+    const eventGap = motionLastEventAt ? eventAt - motionLastEventAt : 0;
+    if (motionLastEventAt) motionMaxGap = Math.max(motionMaxGap, eventGap);
+    motionLastEventAt = eventAt;
+    motionEventCount += 1;
+    item.x = event.clientX;
+    item.y = event.clientY;
+    moved = Math.max(moved, Math.hypot(item.x - item.startX, item.y - item.startY));
+    const nextCenter = center();
+    if (!lastCenter || !nextCenter) return;
+    const dx = nextCenter.x - lastCenter.x;
+    const dy = nextCenter.y - lastCenter.y;
+    lastCenter = nextCenter;
+    const delta = rotateTrackpadDelta(dx, dy, getRotation());
+    if (gestureMaxPointers === 1 && pointers.size === 1) {
+      const correctedDelta = reconcileInertia(delta.x, delta.y);
+      updatePointerVelocity(delta.x, delta.y, eventGap);
+      queuePointerMove(correctedDelta.x, correctedDelta.y);
+      startInertiaWatch();
+    } else if (gestureMaxPointers === 2 && pointers.size === 2) {
+      resetInertia();
+      send({ type: "scroll", dx: delta.x / 12, dy: -delta.y / 12 * (config.scroll_sensitivity || 1) });
+    }
+  };
+  const pointerMotionEvent = "onpointerrawupdate" in globalThis ? "pointerrawupdate" : "pointermove";
+  interactionTarget.addEventListener(pointerMotionEvent, updatePointerMotion);
+
+  const end = (event, canClick) => {
+    if (!pointers.has(event.pointerId)) return;
+    resetInertia();
+    flushPointerMove(true);
+    pointers.delete(event.pointerId);
+    clearTimeout(dragTimer);
+    dragTimer = null;
+    if (!canClick) gestureCancelled = true;
+    const wasDragging = dragging;
+    if (wasDragging) releaseDrag();
+
+    if (pointers.size) {
+      lastCenter = center();
+      return;
+    }
+
+    const elapsed = performance.now() - gestureStart;
+    if (!wasDragging && !gestureCancelled && elapsed < 280 && moved < 8) {
+      if (gestureMaxPointers === 1 && config.tap_to_click !== false) send({ type: "pointer_click", button: "left" });
+      if (gestureMaxPointers === 2 && config.two_finger_tap_right_click !== false) send({ type: "pointer_click", button: "right" });
+    }
+    if (elapsed >= 100 && motionEventCount) {
+      globalThis.PraxisBoot?.mark("trackpad_stats", {
+        duration_ms: Math.round(elapsed),
+        events: motionEventCount,
+        sends: motionSendCount,
+        max_gap_ms: Math.round(motionMaxGap),
+        interpolation_ms: interpolationMs,
+        inertia_steps: inertiaStepCount,
+        max_inertia_ms: Math.round(inertiaMaxAge),
+      });
+    }
+    gestureMaxPointers = 0;
+    gestureCancelled = false;
+    lastCenter = null;
+    releaseDrag();
+  };
+  interactionTarget.addEventListener("pointerup", (event) => end(event, true));
+  interactionTarget.addEventListener("pointercancel", (event) => end(event, false));
+  interactionTarget.addEventListener("lostpointercapture", (event) => end(event, false));
+}
+
+function renderSlider(component, preset) {
+  if (!actionAvailable(preset)) return state.bootstrap.server.hide_unsupported ? null : unsupportedCard(component.label, preset?.support?.reason || "利用できません。");
+  const card = componentCard(component.label || preset.name);
+  const min = Number(component.config.min ?? 0);
+  const max = Number(component.config.max ?? 100);
+  const step = Number(component.config.step ?? 1);
+  const value = Number(component.config.value ?? min);
+  card.insertAdjacentHTML("beforeend", `<div class="range-row"><input class="range-control" type="range" min="${min}" max="${max}" step="${step}" value="${value}" aria-label="${escapeHtml(component.label)}"><output class="value-pill">${value}</output></div>`);
+  const input = card.querySelector("input");
+  const output = card.querySelector("output");
+  const rangeRow = card.querySelector(".range-row");
+  const hapticRate = createHapticRateLimiter(component.config.haptic_frequency_hz ?? 8);
+  const hapticStep = Math.max(
+    Number(component.config.haptic_step ?? step),
+    Number.EPSILON,
+  );
+  let lastHapticValue = value;
+  const pulseForValue = (next, force = false) => {
+    if (!force && Math.abs(next - lastHapticValue) < hapticStep) return;
+    if (hapticRate.trigger("selection", force)) lastHapticValue = next;
+  };
+  const stateKey = preset.action_type === "audio.volume_set" ? "volume" : null;
+  if (stateKey) card.dataset.stateKey = stateKey;
+  const sendValue = throttle((next) => {
+    sendAction(preset.id, Number(next), null, { stateKey });
+  }, 80);
+  const applyValue = (next) => {
+    input.value = String(next);
+    card.dataset.interacting = "true";
+    output.textContent = input.value;
+    pulseForValue(Number(input.value));
+    sendValue(input.value);
+  };
+  const settleValue = () => {
+    sendValue.cancel();
+    sendAction(preset.id, Number(input.value), null, { stateKey, settleElement: card });
+    pulseForValue(Number(input.value), true);
+  };
+  const hapticSurface = mobileHaptics.attachSurface(
+    rangeRow,
+    { touchAction: "none", borderRadius: "999px" },
+  );
+  if (hapticSurface) {
+    input.classList.add("haptic-underlay");
+    let activePointer = null;
+    const valueAt = (clientX) => {
+      const bounds = input.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (clientX - bounds.left) / (bounds.width || 1)));
+      const raw = min + ratio * (max - min);
+      return Math.max(min, Math.min(max, min + Math.round((raw - min) / step) * step));
+    };
+    const updateFromPointer = (event) => applyValue(valueAt(event.clientX));
+    hapticSurface.addEventListener("pointerdown", (event) => {
+      if (activePointer !== null) return;
+      activePointer = event.pointerId;
+      hapticSurface.setPointerCapture(event.pointerId);
+      updateFromPointer(event);
+    });
+    hapticSurface.addEventListener("pointermove", (event) => {
+      if (event.pointerId === activePointer) updateFromPointer(event);
+    });
+    const finish = (event, commit) => {
+      if (event.pointerId !== activePointer) return;
+      if (commit) {
+        updateFromPointer(event);
+        settleValue();
+      }
+      activePointer = null;
+    };
+    hapticSurface.addEventListener("pointerup", (event) => finish(event, true));
+    hapticSurface.addEventListener("pointercancel", (event) => finish(event, false));
+  } else {
+    input.addEventListener("input", () => applyValue(input.value));
+    input.addEventListener("change", settleValue);
+  }
+  return card;
+}
+
+function renderDial(component, preset) {
+  if (!actionAvailable(preset)) return state.bootstrap.server.hide_unsupported ? null : unsupportedCard(component.label, preset?.support?.reason || "利用できません。");
+  const card = componentCard(component.label || preset.name);
+  const min = Number(component.config.min ?? 0);
+  const max = Number(component.config.max ?? 100);
+  const step = Number(component.config.step ?? 1);
+  let value = Number(component.config.value ?? min);
+  card.insertAdjacentHTML("beforeend", `<div class="dial-wrap"><div class="dial" role="slider" tabindex="0" aria-valuemin="${min}" aria-valuemax="${max}" aria-valuenow="${value}"><svg viewBox="0 0 180 180" aria-hidden="true"><circle class="dial-track" cx="90" cy="90" r="72"></circle><circle class="dial-value" cx="90" cy="90" r="72"></circle></svg><div class="dial-center"><div><strong>${value}</strong><small>上下にドラッグ</small></div></div></div></div>`);
+  const dial = card.querySelector(".dial");
+  const circle = card.querySelector(".dial-value");
+  const valueEl = card.querySelector("strong");
+  const circumference = 2 * Math.PI * 72;
+  circle.style.strokeDasharray = String(circumference);
+  const hapticSurface =
+    mobileHaptics.attachSurface(dial, { touchAction: "none", borderRadius: "50%" });
+  const interactionTarget = hapticSurface || dial;
+  const hapticRate = createHapticRateLimiter(component.config.haptic_frequency_hz ?? 8);
+  const hapticStep = Math.max(
+    Number(component.config.haptic_step ?? step),
+    Number.EPSILON,
+  );
+  let lastHapticValue = value;
+  let startY = 0;
+  let startValue = value;
+  const stateKey = preset.action_type === "audio.volume_set" ? "volume" : null;
+  const update = (next, emit = true) => {
+    value = Math.max(min, Math.min(max, Math.round(next / step) * step));
+    const ratio = (value - min) / (max - min || 1);
+    circle.style.strokeDashoffset = String(circumference * (1 - ratio));
+    valueEl.textContent = String(value);
+    dial.setAttribute("aria-valuenow", String(value));
+    if (emit) {
+      if (Math.abs(value - lastHapticValue) >= hapticStep && hapticRate.trigger("selection")) {
+        lastHapticValue = value;
+      }
+      sendDial(value);
+    }
+  };
+  const sendDial = throttle((next) => sendAction(preset.id, next, null, { stateKey }), 80);
+  dial._setStateValue = (next) => update(Number(next), false);
+  if (stateKey) card.dataset.stateKey = stateKey;
+  update(value, false);
+  interactionTarget.addEventListener("pointerdown", (event) => {
+    if (!hapticSurface) event.preventDefault();
+    interactionTarget.setPointerCapture(event.pointerId);
+    card.dataset.interacting = "true";
+    startY = event.clientY;
+    startValue = value;
+    mobileHaptics.trigger("selection");
+  });
+  interactionTarget.addEventListener("pointermove", (event) => {
+    if (!interactionTarget.hasPointerCapture(event.pointerId)) return;
+    if (!hapticSurface) event.preventDefault();
+    const span = max - min;
+    update(startValue + (startY - event.clientY) / 180 * span);
+  });
+  const finish = () => {
+    sendDial.cancel();
+    sendAction(preset.id, value, null, { stateKey, settleElement: card });
+    hapticRate.trigger("selection", true);
+  };
+  interactionTarget.addEventListener("pointerup", finish);
+  interactionTarget.addEventListener("pointercancel", finish);
+  dial.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowUp" || event.key === "ArrowRight") {
+      event.preventDefault(); update(value + step, false);
+      sendAction(preset.id, value, null, { stateKey });
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
+      event.preventDefault(); update(value - step, false);
+      sendAction(preset.id, value, null, { stateKey });
+    }
+  });
+  return card;
+}
+
+function renderTransfer(component) {
+  const clipboardCapability = state.bootstrap.capabilities?.clipboard || {};
+  const canRead = hasPermission("clipboard.read") && clipboardCapability.supported;
+  const canWrite = hasPermission("clipboard.write") && clipboardCapability.supported;
+  const canUpload = hasPermission("file.upload");
+  const canDownload = hasPermission("file.download");
+  if (!canRead && !canWrite && !canUpload && !canDownload) return state.bootstrap.server.hide_unsupported ? null : unsupportedCard(component.label, "受け渡し権限がありません。");
+  const card = componentCard(component.label || "クリップボード／ファイル");
+  card.insertAdjacentHTML("beforeend", `
+    <textarea class="transfer-text" placeholder="ここへ貼り付けるか、PCから取得します" aria-label="クリップボード内容"></textarea>
+    ${clipboardCapability.supported ? "" : `<p class="fine-print transfer-warning">${escapeHtml(clipboardCapability.reason || "PCのクリップボードを利用できません。")}</p>`}
+    <div class="transfer-actions">
+      ${canWrite ? '<button type="button" data-send-clipboard>PCへ送る</button>' : ''}
+      ${canRead ? '<button type="button" data-read-clipboard>PCから取得</button>' : ''}
+      <button type="button" data-copy-local>端末でコピー</button>
+      ${canUpload ? '<label class="file-picker-label">ファイルを送る<input type="file" multiple></label>' : ''}
+      ${canDownload ? '<button type="button" data-refresh-files>PCのファイル</button>' : ''}
+    </div>
+    <p class="fine-print transfer-status" role="status"></p>
+    <p class="fine-print transfer-location">PC保存先: <code>${escapeHtml(state.bootstrap.server.transfer_directory || "受け渡しフォルダ")}</code></p>
+    <div class="file-list"></div>
+  `);
+  const textarea = card.querySelector("textarea");
+  card.querySelector("[data-send-clipboard]")?.addEventListener("click", () => send({ type: "clipboard_set", request_id: uid(), text: textarea.value }));
+  card.querySelector("[data-read-clipboard]")?.addEventListener("click", () => send({ type: "clipboard_get", request_id: uid() }));
+  card.querySelector("[data-copy-local]")?.addEventListener("click", async () => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(textarea.value);
+      else {
+        textarea.focus();
+        textarea.select();
+        document.execCommand("copy");
+      }
+      toast("端末のクリップボードへコピーしました。", false);
+    } catch { toast("コピーできません。テキストを選択して手動でコピーしてください。", true); }
+  });
+  card.querySelector("input[type=file]")?.addEventListener("change", async (event) => {
+    const status = card.querySelector(".transfer-status");
+    const picker = card.querySelector(".file-picker-label");
+    const files = [...event.target.files];
+    const maxBytes = Number(state.bootstrap.server.max_upload_mb || 100) * 1024 * 1024;
+    picker?.classList.add("busy");
+    for (const file of files) {
+      if (file.size > maxBytes) {
+        const message = `${file.name}は送信上限（${state.bootstrap.server.max_upload_mb} MB）を超えています。`;
+        status.textContent = message;
+        addFeedback(message, "error");
+        continue;
+      }
+      status.textContent = `${file.name}をPCへ送信中…`;
+      try {
+        const result = await uploadFile(file);
+        status.textContent = `送信完了: ${result.name}（${formatBytes(result.size)}）／保存先: ${result.saved_to}`;
+        addFeedback(`送信完了: ${result.name}`, "ok");
+        toast(`${result.name}をPCへ送りました。`);
+      } catch (error) {
+        status.textContent = `送信失敗: ${error.message}`;
+        addFeedback(`送信失敗: ${error.message}`, "error");
+        toast(error.message, true);
+      }
+    }
+    picker?.classList.remove("busy");
+    event.target.value = "";
+    if (canDownload && files.length) refreshFileList(card);
+  });
+  card.querySelector("[data-refresh-files]")?.addEventListener("click", () => refreshFileList(card));
+  card._setClipboardText = (text) => { textarea.value = text; textarea.focus(); };
+  return card;
+}
+
+async function uploadFile(file) {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return api("/api/mobile/upload", { method: "POST", body: form });
+}
+
+async function refreshFileList(card) {
+  const list = card.querySelector(".file-list");
+  list.innerHTML = "<p class='fine-print'>読み込み中…</p>";
+  try {
+    const payload = await api("/api/mobile/files");
+    list.replaceChildren();
+    if (!payload.files.length) {
+      list.innerHTML = "<p class='fine-print'>受け渡しフォルダにファイルはありません。</p>";
+      return;
+    }
+    for (const file of payload.files) {
+      const row = document.createElement("div");
+      row.className = "file-row";
+      row.innerHTML = `<span>${escapeHtml(file.name)} · ${formatBytes(file.size)}</span><button type="button">取得</button>`;
+      row.querySelector("button").addEventListener("click", () => downloadFile(file.name));
+      list.append(row);
+    }
+  } catch (error) { list.innerHTML = `<p class="fine-print">${escapeHtml(error.message)}</p>`; }
+}
+
+async function downloadFile(filename) {
+  try {
+    const response = await api(`/api/mobile/files/${encodeURIComponent(filename)}`);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) { toast(error.message, true); }
+}
+
+function renderJoystick(component) {
+  const pointerOutput = (component.config.output || "pointer") === "pointer";
+  const pointerAvailable =
+    hasPermission("input.pointer") && state.bootstrap.capabilities.pointer_input?.supported;
+  if (!hasPermission("joystick.stream")) {
+    return state.bootstrap.server.hide_unsupported ? null : unsupportedCard(component.label, "ジョイスティック送信権限がありません。");
+  }
+  if (pointerOutput && !pointerAvailable) {
+    return state.bootstrap.server.hide_unsupported ? null : unsupportedCard(
+      component.label,
+      state.bootstrap.capabilities.pointer_input?.reason || "ポインター入力を利用できません。",
+    );
+  }
+  const card = componentCard(component.label || "ジョイスティック");
+  const description = pointerOutput
+    ? "傾けた方向と強さでPCのマウスポインターを動かします。"
+    : "値をPCへ送信します。必要に応じて登録済みスクリプトを割り当てます。";
+  card.insertAdjacentHTML("beforeend", `<div class="joystick-area" aria-label="2軸ジョイスティック"><div class="joystick-knob"></div></div><p class="fine-print">${description}</p>`);
+  const area = card.querySelector(".joystick-area");
+  const knob = card.querySelector(".joystick-knob");
+  const sendJoy = throttle((x, y) => send({ type: "joystick", component_id: component.id, payload: { x, y } }), 1000 / Math.min(30, component.config.rate_hz || 30));
+  const update = (event) => {
+    const rect = area.getBoundingClientRect();
+    const radius = rect.width / 2;
+    let x = (event.clientX - rect.left - radius) / radius;
+    let y = -(event.clientY - rect.top - radius) / radius;
+    const length = Math.hypot(x, y);
+    if (length > 1) { x /= length; y /= length; }
+    const deadzone = component.config.deadzone ?? .08;
+    if (Math.hypot(x, y) < deadzone) { x = 0; y = 0; }
+    knob.style.transform = `translate(${x * radius * .55}px, ${-y * radius * .55}px)`;
+    sendJoy(Number(x.toFixed(4)), Number(y.toFixed(4)));
+  };
+  area.addEventListener("pointerdown", (event) => { area.setPointerCapture(event.pointerId); update(event); });
+  area.addEventListener("pointermove", (event) => { if (area.hasPointerCapture(event.pointerId)) update(event); });
+  const release = () => {
+    if (component.config.spring_return !== false) knob.style.transform = "translate(0, 0)";
+    send({ type: "joystick", component_id: component.id, payload: { x: 0, y: 0 } });
+  };
+  area.addEventListener("pointerup", release);
+  area.addEventListener("pointercancel", release);
+  return card;
+}
+
+function renderSensor(component) {
+  const available = hasPermission("sensor.stream") && window.isSecureContext && ("DeviceOrientationEvent" in window || "DeviceMotionEvent" in window);
+  if (!available) {
+    const reason = !hasPermission("sensor.stream") ? "センサー送信権限がありません。" : !window.isSecureContext ? "端末センサーはHTTPS接続でのみ利用できます。" : "このブラウザは端末センサーAPIに対応していません。";
+    return state.bootstrap.server.hide_unsupported ? null : unsupportedCard(component.label || "端末センサー", reason);
+  }
+  const card = componentCard(component.label || "端末センサー");
+  card.insertAdjacentHTML("beforeend", `<div class="sensor-state"><div><small>α</small><strong data-alpha>—</strong></div><div><small>β</small><strong data-beta>—</strong></div><div><small>γ</small><strong data-gamma>—</strong></div></div><div class="transfer-actions"><button type="button" data-start-sensor>センサーを開始</button></div><p class="fine-print">ブラウザの権限確認は開始時に一度だけ表示されます。</p>`);
+  const button = card.querySelector("[data-start-sensor]");
+  let active = false;
+  button.addEventListener("click", async () => {
+    if (active) {
+      stopSensor(component.id);
+      active = false;
+      button.textContent = "センサーを開始";
+      return;
+    }
+    try {
+      await requestSensorPermission();
+      startOrientationSensor(component, card);
+      active = true;
+      button.textContent = "センサーを停止";
+    } catch (error) {
+      active = false;
+      button.textContent = "センサーを開始";
+      toast(error.message || "センサーを開始できません。", true);
+    }
+  });
+  return card;
+}
+
+async function requestSensorPermission() {
+  for (const eventClass of [globalThis.DeviceOrientationEvent, globalThis.DeviceMotionEvent]) {
+    if (typeof eventClass?.requestPermission === "function") {
+      const result = await eventClass.requestPermission();
+      if (result !== "granted") throw new Error("センサー権限が許可されませんでした。");
+    }
+  }
+}
+
+function startOrientationSensor(component, card) {
+  stopSensor(component.id);
+  const sendSensor = throttle((payload) => send({ type: "sensor", component_id: component.id, payload }), 1000 / Math.min(30, component.config.rate_hz || 30));
+  const handler = (event) => {
+    const payload = { alpha: event.alpha ?? 0, beta: event.beta ?? 0, gamma: event.gamma ?? 0 };
+    card.querySelector("[data-alpha]").textContent = payload.alpha.toFixed(1);
+    card.querySelector("[data-beta]").textContent = payload.beta.toFixed(1);
+    card.querySelector("[data-gamma]").textContent = payload.gamma.toFixed(1);
+    sendSensor(payload);
+  };
+  addEventListener("deviceorientation", handler);
+  state.sensorStops.set(component.id, () => removeEventListener("deviceorientation", handler));
+}
+
+function stopSensor(componentId) {
+  state.sensorStops.get(componentId)?.();
+  state.sensorStops.delete(componentId);
+}
+function stopAllSensors() { for (const id of [...state.sensorStops.keys()]) stopSensor(id); }
+
+function renderFeedback(component) {
+  const card = componentCard(component.label || "状態");
+  card.dataset.feedbackComponent = "true";
+  renderFeedbackRows(card, component.config.max_items || 5);
+  return card;
+}
+
+function renderFeedbackRows(card, maxItems = 5) {
+  let list = card.querySelector(".feedback-list");
+  if (!list) { list = document.createElement("div"); list.className = "feedback-list"; card.append(list); }
+  list.replaceChildren();
+  const items = state.feedback.slice(0, maxItems);
+  if (!items.length) {
+    list.innerHTML = '<p class="fine-print">操作結果がここに表示されます。</p>';
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = `feedback-row${item.kind === "error" ? " error" : ""}`;
+    const quality = { observed: "確認済み", assumed: "推定", best_effort: "実行要求", unknown: "未確認" }[item.quality] || "";
+    row.innerHTML = `<span class="status-dot"></span><span>${escapeHtml(item.message)}${quality ? `<small class="quality-label">${quality}</small>` : ""}</span><time>${item.time}</time>`;
+    list.append(row);
+  }
+}
+
+function refreshFeedbackComponents() {
+  document.querySelectorAll("[data-feedback-component]").forEach((card) => renderFeedbackRows(card));
+}
+
+function addFeedback(message, kind = "ok", quality = "") {
+  state.feedback.unshift({ message, kind, quality, time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+  state.feedback = state.feedback.slice(0, 20);
+  refreshFeedbackComponents();
+}
+
+function unsupportedCard(label, reason) {
+  const card = componentCard(label || "利用できない部品");
+  card.classList.add("unsupported-card");
+  card.insertAdjacentHTML("beforeend", `<p>${escapeHtml(reason)}</p>`);
+  return card;
+}
+
+function componentCard(label) {
+  const card = document.createElement("section");
+  card.className = "component-card";
+  card.innerHTML = `<div class="component-heading"><h2>${escapeHtml(label || "部品")}</h2></div>`;
+  return card;
+}
+
+async function selectProfile(profileId) {
+  state.bootstrap.device.active_profile_id = profileId;
+  state.activeWorkspaceId = state.bootstrap.profiles.find((item) => item.id === profileId)?.workspaces[0]?.id || null;
+  profileDialog.close();
+  send({ type: "profile_select", profile_id: profileId });
+  renderAll();
+}
+
+function sendAction(presetId, value = null, variables = null, options = {}) {
+  const requestId = uid();
+  const metadata = {
+    stateKey: options.stateKey || null,
+    settleElement: options.settleElement || null,
+  };
+  state.actionRequests.set(requestId, metadata);
+  if (metadata.stateKey) state.latestStateRequest.set(metadata.stateKey, requestId);
+  const sent = send({ type: "action", request_id: requestId, preset_id: presetId, ...(value !== null ? { value } : {}), ...(variables ? { variables } : {}) });
+  if (!sent) {
+    state.actionRequests.delete(requestId);
+    if (metadata.settleElement) delete metadata.settleElement.dataset.interacting;
+  }
+  return requestId;
+}
+
+function send(payload) {
+  if (state.ws?.readyState !== WebSocket.OPEN) {
+    toast("PCとの接続が一時停止しています。", true);
+    return false;
+  }
+  state.ws.send(JSON.stringify(payload));
+  return true;
+}
+
+function connectWebSocket() {
+  clearTimeout(state.reconnectTimer);
+  clearInterval(state.heartbeatTimer);
+  if (!state.visible || !state.sessionToken) return;
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${protocol}//${location.host}/ws/mobile?session=${encodeURIComponent(state.sessionToken)}`);
+  state.ws = ws;
+  ws.addEventListener("open", () => {
+    hideConnection();
+    state.heartbeatTimer = setInterval(() => send({ type: "heartbeat" }), 10000);
+  });
+  ws.addEventListener("message", (event) => handleMessage(JSON.parse(event.data)));
+  ws.addEventListener("close", (event) => {
+    clearInterval(state.heartbeatTimer);
+    stopAllSensors();
+    if (!state.visible) return;
+    if (event.code === 4409) {
+      showConnection("別の端末が接続中です", "PCは同時に1台だけ接続できます。", { retry: true });
+    } else if (event.code === 4001) {
+      showConnection("別のタブへ接続を移しました", "同じ端末では最後に開いたタブだけを使用します。", { retry: true });
+    } else if (event.code === 4000) {
+      showConnection("PCから切断されました", "再接続する場合はボタンを押してください。", { retry: true, forget: true });
+    } else {
+      showConnection("一時的に切断されました", "PCと同じネットワークに接続されていることを確認してください。", { retry: true, forget: true });
+      state.reconnectTimer = setTimeout(reconnect, 1800);
+    }
+  });
+  ws.addEventListener("error", () => ws.close());
+}
+
+async function reconnect() {
+  if (!state.visible) return;
+  try {
+    await resume();
+    connectWebSocket();
+  } catch {
+    showConnection("再接続できません", "PC側でPraxisが起動しているか確認してください。", { retry: true, forget: true });
+  }
+}
+
+function handleMessage(message) {
+  switch (message.type) {
+    case "bootstrap": applyBootstrap(message.payload); break;
+    case "action_result": handleActionResult(message.result); break;
+    case "clipboard_value": {
+      const transfer = document.querySelector(".transfer-text");
+      if (transfer) transfer.value = message.text;
+      addFeedback("PCのクリップボードを取得しました。", "ok");
+      break;
+    }
+    case "error": {
+      settleActionRequest(message.request_id);
+      toast(message.message || "操作に失敗しました。", true);
+      addFeedback(message.message || "操作に失敗しました。", "error");
+      break;
+    }
+    case "config_changed": api("/api/mobile/bootstrap").then(applyBootstrap).catch((error) => toast(error.message, true)); break;
+    case "busy": showConnection("別の端末が接続中です", message.message, { retry: true }); break;
+  }
+}
+
+function handleActionResult(result) {
+  const metadata = state.actionRequests.get(result.request_id);
+  state.actionRequests.delete(result.request_id);
+  const isLatestState =
+    !metadata?.stateKey || state.latestStateRequest.get(metadata.stateKey) === result.request_id;
+  if (metadata?.settleElement && isLatestState) delete metadata.settleElement.dataset.interacting;
+  const isError = result.status === "error" || result.status === "unsupported";
+  addFeedback(result.message, isError ? "error" : "ok", result.state_quality);
+  toast(result.message, isError);
+  if (result.status === "question") {
+    $("#questionMessage").textContent = result.message;
+    questionDialog.showModal();
+  }
+  if (result.state && state.bootstrap && isLatestState) {
+    Object.assign(state.bootstrap.state, result.state);
+    updateStatefulControls();
+  }
+}
+
+function settleActionRequest(requestId) {
+  const metadata = state.actionRequests.get(requestId);
+  state.actionRequests.delete(requestId);
+  if (metadata?.settleElement) delete metadata.settleElement.dataset.interacting;
+}
+
+function toast(message, error = false) {
+  const el = $("#toast");
+  el.textContent = message;
+  el.classList.toggle("error", error);
+  el.classList.add("visible");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => el.classList.remove("visible"), 2600);
+}
+
+function throttle(fn, interval) {
+  let last = 0;
+  let timer = null;
+  let pending = null;
+  const run = () => {
+    if (!pending) return;
+    const args = pending;
+    pending = null;
+    last = performance.now();
+    timer = null;
+    fn(...args);
+  };
+  const throttled = (...args) => {
+    const now = performance.now();
+    pending = args;
+    if (now - last >= interval) run();
+    else if (!timer) timer = setTimeout(run, interval - (now - last));
+  };
+  throttled.cancel = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    pending = null;
+  };
+  throttled.flush = (...args) => {
+    if (args.length) pending = args;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    run();
+  };
+  return throttled;
+}
+
+function iconGlyph(name = "") {
+  const map = {
+    camera: "◎", playpause: "▶︎", "speaker.slash": "◖", "speaker.wave.1": "−", "speaker.wave.3": "+",
+    "record.circle": "●", lock: "▣", "rectangle.on.rectangle": "▱", "arrow.left": "←", "arrow.right": "→",
+    "square.grid.2x2": "▦", "hand.point.up.left": "⌁", "macwindow.on.rectangle": "▤",
+    "rectangle.lefthalf.inset.filled": "◧", "rectangle.righthalf.inset.filled": "◨",
+    "arrow.up.left.and.arrow.down.right": "↗", "minus.rectangle": "▱", "slider.horizontal.3": "≡",
+    "arrow.left.arrow.right": "↔", gyroscope: "◉", "dial.medium": "◌", "speaker.wave.2": "◕",
+    terminal: "›_",
+  };
+  return map[name] || "•";
+}
+
+function iconMarkup(name = "") {
+  if (String(name).startsWith("asset:")) {
+    const filename = String(name).slice("asset:".length);
+    return `<img src="/user-icons/${encodeURIComponent(filename)}" alt="" loading="lazy">`;
+  }
+  return escapeHtml(iconGlyph(name));
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>'"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[char]));
+}
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+}
+
+$("#profileButton").addEventListener("click", () => profileDialog.showModal());
+document.addEventListener("click", (event) => {
+  const control = event.target.closest("button, .file-picker-label");
+  const nativeHaptic = event.target.matches?.("[data-haptic-trigger]");
+  if (control && !nativeHaptic && !control.disabled && !control.classList.contains("busy")) {
+    mobileHaptics.trigger(control.classList.contains("destructive") ? "warning" : "selection");
+  }
+}, true);
+mobileHaptics.attach(document);
+document.querySelectorAll("[data-close-dialog]").forEach((button) => button.addEventListener("click", () => button.closest("dialog").close()));
+retryButton.addEventListener("click", reconnect);
+forgetButton.addEventListener("click", () => { clearCredentials(); location.href = "/"; });
+
+document.addEventListener("visibilitychange", () => {
+  state.visible = !document.hidden;
+  if (!state.visible) {
+    send({ type: "client_suspend" });
+    state.ws?.close(1000, "suspend");
+    stopAllSensors();
+  } else reconnect();
+});
+addEventListener("pagehide", () => {
+  send({ type: "client_suspend" });
+  state.ws?.close(1000, "pagehide");
+});
+
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
+initialize();

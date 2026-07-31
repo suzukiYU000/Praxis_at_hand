@@ -1,0 +1,16 @@
+.venv/
+.praxis-bootstrap/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+.praxis/
+praxis-data/
+dist/
+build/
+*.egg-info/
+.DS_Store
+local_assets/icons/*
+!local_assets/icons/.gitkeep
+local_assets/scripts/*
+!local_assets/scripts/.gitkeep

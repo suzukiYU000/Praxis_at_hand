@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f5f7">
+  <title>Praxis — PC設定</title>
+  <link rel="stylesheet" href="/static/base.css?v=6">
+  <link rel="stylesheet" href="/static/admin.css?v=8">
+</head>
+<body class="admin-body">
+  <header class="admin-header">
+    <div>
+      <p class="eyebrow">LOCAL CONTROL SURFACE</p>
+      <h1>Praxis</h1>
+    </div>
+    <div class="header-actions">
+      <span id="saveState" class="save-state">保存済み</span>
+      <button id="revertButton" class="secondary-button compact" type="button" disabled>変更をもとに戻す</button>
+      <button id="saveButton" class="primary-button compact" type="button" disabled>変更を保存</button>
+    </div>
+  </header>
+
+  <div class="admin-layout">
+    <nav class="admin-nav" aria-label="設定セクション">
+      <button class="nav-item active" data-section="connection">接続</button>
+      <button class="nav-item" data-section="devices">端末と権限</button>
+      <button class="nav-item" data-section="profiles">プロファイル</button>
+      <button class="nav-item" data-section="actions">アクション</button>
+      <button class="nav-item" data-section="settings">設定</button>
+      <button class="nav-item" data-section="capabilities">互換性</button>
+    </nav>
+
+    <main class="admin-main">
+      <section id="section-connection" class="admin-section active">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">1対1・完全ローカル</p>
+            <h2>スマートフォンを接続</h2>
+            <p>QRコードは初回登録にだけ使います。以後は同じブラウザが端末情報を記憶します。</p>
+          </div>
+          <span id="activeBadge" class="status-badge">未接続</span>
+        </div>
+        <div class="connection-grid">
+          <article class="panel qr-panel">
+            <div id="qrPlaceholder" class="qr-placeholder">QRコードを生成してください</div>
+            <img id="qrImage" class="qr-image" alt="ペアリング用QRコード" hidden>
+            <p id="pairUrl" class="monospace wrap"></p>
+            <label class="field-label" for="addressSelect">接続経路</label>
+            <select id="addressSelect" class="field-control"></select>
+            <div class="route-heading">
+              <span>検出したネットワーク</span>
+              <button id="refreshNetworksButton" class="text-button compact" type="button">再検出</button>
+            </div>
+            <div id="networkRouteList" class="network-route-list" aria-live="polite"></div>
+            <button id="generateQrButton" class="primary-button" type="button">新しいQRコードを生成</button>
+            <p id="qrExpiry" class="fine-print"></p>
+            <p class="fine-print">iPhoneではQRを読み取ったあと、Safariでページを開き「接続を開始」を押します。</p>
+          </article>
+          <article class="panel">
+            <h3>接続状態</h3>
+            <dl class="detail-list">
+              <div><dt>PC編集画面</dt><dd id="adminUrl">—</dd></div>
+              <div><dt>保存先</dt><dd id="dataDir">—</dd></div>
+              <div><dt>入力バックエンド</dt><dd id="inputBackend">—</dd></div>
+              <div><dt>安定ホスト名</dt><dd id="mdnsState">—</dd></div>
+              <div><dt>接続中の端末</dt><dd id="activeDevice">なし</dd></div>
+              <div><dt>実際の接続経路</dt><dd id="activeRoute">未接続</dd></div>
+              <div><dt>スマートフォン</dt><dd id="activeClient">未接続</dd></div>
+            </dl>
+            <button id="disconnectButton" class="secondary-button destructive" type="button" disabled>現在の端末を切断</button>
+            <div class="notice">
+              <strong>Wi‑Fi／Ethernet／USB／VPN</strong>
+              <p>一覧はPCの利用可能なIPv4経路です。「実際の接続経路」はスマートフォンのブラウザ接続後に表示されます。</p>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section id="section-devices" class="admin-section">
+        <div class="section-heading">
+          <div><p class="eyebrow">PCが決定権を持つ</p><h2>端末と権限</h2><p>スマートフォン側には権限変更UIを出しません。</p></div>
+        </div>
+        <div id="deviceList" class="stack-list"></div>
+      </section>
+
+      <section id="section-profiles" class="admin-section">
+        <div class="section-heading">
+          <div><p class="eyebrow">手動切り替えのみ</p><h2>プロファイルとワークスペース</h2><p>ワークスペースへボタン、トラックパッド、ダイヤルなどの部品を配置します。</p></div>
+          <button id="addProfileButton" class="secondary-button" type="button">プロファイルを追加</button>
+        </div>
+        <div id="profileEditor" class="stack-list"></div>
+      </section>
+
+      <section id="section-actions" class="admin-section">
+        <div class="section-heading">
+          <div><p class="eyebrow">再利用可能な処理</p><h2>アクションプリセット</h2><p>処理内容を一度保存し、複数のボタンや連続操作部品から選択します。</p></div>
+          <button id="addActionButton" class="secondary-button" type="button">アクションを追加</button>
+        </div>
+        <div id="actionList" class="stack-list"></div>
+      </section>
+
+      <section id="section-settings" class="admin-section">
+        <div class="section-heading"><div><p class="eyebrow">LOCAL ONLY</p><h2>サーバー設定</h2></div></div>
+        <article class="panel form-grid">
+          <label><span>表示名</span><input id="displayNameInput" class="field-control" type="text"></label>
+          <label><span>安定接続用ホスト名</span><div class="input-suffix"><input id="localHostnameInput" class="field-control" type="text" pattern="[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"><span>.local</span></div><small>変更は再起動後に反映します。Android等で解決できない場合はIPアドレスを選びます。</small></label>
+          <label><span>受信ファイル保存先</span><input id="transferDirInput" class="field-control" type="text"></label>
+          <label><span>1ファイルの上限（MB）</span><input id="maxUploadInput" class="field-control" type="number" min="1" max="2048"></label>
+          <label><span>QR有効時間（秒）</span><input id="pairTtlInput" class="field-control" type="number" min="30" max="3600"></label>
+          <label class="switch-row"><span><strong>未対応部品をスマホで隠す</strong><small>無効操作を減らします。</small></span><input id="hideUnsupportedInput" type="checkbox" role="switch"></label>
+          <label class="switch-row warning"><span><strong>管理者権限コマンドを許可</strong><small>個別プリセット側の許可も必要です。通常はオフにします。</small></span><input id="allowPrivilegedInput" type="checkbox" role="switch"></label>
+        </article>
+      </section>
+
+      <section id="section-capabilities" class="admin-section">
+        <div class="section-heading"><div><p class="eyebrow">実行環境を推測しない</p><h2>互換性と能力判定</h2><p>利用できない操作はスマートフォン側に実行UIを出しません。</p></div></div>
+        <div id="capabilityList" class="capability-grid"></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="actionDialog" class="form-dialog">
+    <form method="dialog" id="actionForm">
+      <div class="dialog-header"><div><p class="eyebrow">ACTION PRESET</p><h2 id="actionDialogTitle">アクションを追加</h2></div><button class="icon-button" value="cancel" aria-label="閉じる">×</button></div>
+      <div class="dialog-body">
+        <label><span>表示名</span><input id="actionName" class="field-control" required></label>
+        <label><span>処理の種類</span><select id="actionType" class="field-control" required></select></label>
+        <div id="actionDynamicFields" class="form-grid single"></div>
+        <label class="switch-row"><span><strong>このプリセットを有効にする</strong></span><input id="actionEnabled" type="checkbox" checked role="switch"></label>
+        <label class="switch-row warning"><span><strong>管理者権限を必要とするプリセットとして許可</strong><small>サーバー全体の許可も必要です。</small></span><input id="actionPrivileged" type="checkbox" role="switch"></label>
+      </div>
+      <div class="dialog-footer"><button class="secondary-button" value="cancel">キャンセル</button><button id="confirmActionButton" class="primary-button" value="default">保存</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="componentDialog" class="form-dialog">
+    <form method="dialog" id="componentForm">
+      <div class="dialog-header"><div><p class="eyebrow">WORKSPACE COMPONENT</p><h2 id="componentDialogTitle">部品を追加</h2></div><button class="icon-button" value="cancel" aria-label="閉じる">×</button></div>
+      <div class="dialog-body">
+        <label><span>部品の種類</span><select id="componentType" class="field-control"></select></label>
+        <label><span>表示名</span><input id="componentLabel" class="field-control"></label>
+        <label><span>アイコン</span><select id="componentIcon" class="field-control"></select></label>
+        <label><span>サイズ</span><select id="componentSize" class="field-control"><option value="small">小</option><option value="medium">中</option><option value="large">大</option><option value="wide">横長</option><option value="full">全幅</option></select></label>
+        <div class="icon-picker-block"><div id="componentIconPicker" class="icon-picker" aria-label="アイコン候補"></div><p class="fine-print">画像を追加する場所: <code id="iconDirectoryPath" class="wrap"></code>。画像は固定マスク内に収まり、レイアウトを変更しません。</p></div>
+        <div id="componentDynamicFields" class="form-grid single"></div>
+      </div>
+      <div class="dialog-footer"><button class="secondary-button" value="cancel">キャンセル</button><button id="confirmComponentButton" class="primary-button" value="default">保存</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="simpleDialog" class="form-dialog small-dialog">
+    <form method="dialog" id="simpleForm">
+      <div class="dialog-header"><h2 id="simpleDialogTitle">名前を入力</h2><button class="icon-button" value="cancel" aria-label="閉じる">×</button></div>
+      <div class="dialog-body"><label><span>名前</span><input id="simpleName" class="field-control" required></label></div>
+      <div class="dialog-footer"><button class="secondary-button" value="cancel">キャンセル</button><button class="primary-button" value="default">保存</button></div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/admin.js?v=10"></script>
+</body>
+</html>

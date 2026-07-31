@@ -1,0 +1,726 @@
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import os
+import platform
+import shlex
+import shutil
+import signal
+import subprocess
+import webbrowser
+from datetime import datetime
+from pathlib import Path
+from string import Formatter
+from typing import Any
+
+import pyperclip
+
+from .applications import launch_application
+from .catalog import CATALOG_BY_TYPE
+from .clipboard import TkClipboard
+from .config_store import ConfigStore
+from .input_backend import InputBackend
+from .local_assets import resolve_script
+from .models import ActionPreset, ActionResult
+from .security import command_looks_privileged
+
+
+class SafeFormatDict(dict[str, Any]):
+    def __missing__(self, key: str) -> str:
+        return "{" + key + "}"
+
+
+def _render(value: str, variables: dict[str, Any]) -> str:
+    # Reject attribute/index traversal in placeholders. Only flat names are allowed.
+    for _, field_name, _, _ in Formatter().parse(value):
+        if field_name and any(char in field_name for char in ".[]"):
+            raise ValueError(f"Unsupported placeholder: {field_name}")
+    return value.format_map(SafeFormatDict(variables))
+
+
+def _shell_join(parts: list[str]) -> str:
+    if os.name == "nt":
+        return subprocess.list2cmdline(parts)
+    return shlex.join(parts)
+
+
+def _linux_terminal_launcher(command: list[str], *, keep_open: bool) -> list[str]:
+    command_line = _shell_join(command)
+    if keep_open:
+        command_line = (
+            f"{command_line}; status=$?; "
+            'printf "\\nPraxis: 終了コード %s\\n" "$status"; exec bash -i'
+        )
+    else:
+        command_line = f"exec {command_line}"
+    shell = ["bash", "-lc", command_line]
+    if terminal := shutil.which("gnome-terminal"):
+        return [terminal, "--", *shell]
+    if terminal := shutil.which("kgx"):
+        return [terminal, "--", *shell]
+    if terminal := shutil.which("konsole"):
+        return [terminal, "-e", *shell]
+    if terminal := shutil.which("terminator"):
+        return [terminal, "-x", *shell]
+    if terminal := shutil.which("x-terminal-emulator"):
+        return [terminal, "-e", *shell]
+    raise RuntimeError("対応するLinux端末アプリが見つかりません。")
+
+
+class ActionRunner:
+    def __init__(
+        self,
+        store: ConfigStore,
+        input_backend: InputBackend,
+        capabilities: dict[str, dict[str, Any]],
+    ) -> None:
+        self.store = store
+        self.input = input_backend
+        self.capabilities = capabilities
+        self.system = platform.system().lower()
+        self._recording_process: subprocess.Popen[str] | None = None
+        self._recording_process_authoritative = False
+        self._recording_assumed = False
+        self._recording_preset: ActionPreset | None = None
+        self._recording_variables: dict[str, Any] = {}
+        self._state: dict[str, Any] = {}
+        self._action_lock = asyncio.Lock()
+        self._tk_clipboard: TkClipboard | None = None
+
+    def preset_support(self, preset: ActionPreset) -> dict[str, Any]:
+        entry = CATALOG_BY_TYPE.get(preset.action_type)
+        if entry is None:
+            return {"supported": False, "reason": "未知のアクション種別です。", "quality": "unknown"}
+        capability = self.capabilities.get(entry["capability"], {"supported": False, "reason": "能力情報がありません。"})
+        if preset.action_type == "recording.toggle" and preset.config.get("start_command"):
+            return {"supported": True, "reason": "カスタム録画コマンドを使用します。", "quality": "configured"}
+        return capability
+
+    async def execute(
+        self,
+        preset: ActionPreset,
+        *,
+        request_id: str | None = None,
+        value: float | None = None,
+        variables: dict[str, Any] | None = None,
+    ) -> ActionResult:
+        variables = dict(variables or {})
+        if value is not None:
+            variables["value"] = value
+
+        if not preset.enabled:
+            return ActionResult(request_id=request_id, status="unsupported", message="このアクションはPC側で無効化されています。")
+
+        support = self.preset_support(preset)
+        if not support.get("supported"):
+            return ActionResult(
+                request_id=request_id,
+                status="unsupported",
+                message=support.get("reason") or "このPCでは利用できません。",
+            )
+
+        handler = getattr(self, f"_handle_{preset.action_type.replace('.', '_')}", None)
+        if handler is None:
+            return ActionResult(request_id=request_id, status="unsupported", message="アクション実装がありません。")
+
+        async with self._action_lock:
+            try:
+                return await asyncio.to_thread(handler, preset, request_id, value, variables)
+            except Exception as exc:
+                return ActionResult(
+                    request_id=request_id,
+                    status="error",
+                    message=f"実行に失敗しました: {exc}",
+                    state_quality="observed",
+                )
+
+    def _result(
+        self,
+        message: str,
+        request_id: str | None,
+        *,
+        state: dict[str, Any] | None = None,
+        quality: str = "observed",
+    ) -> ActionResult:
+        return ActionResult(
+            request_id=request_id,
+            status="ok",
+            message=message,
+            state=state or {},
+            state_quality=quality,  # type: ignore[arg-type]
+        )
+
+    def _question(self, message: str, request_id: str | None, field: str) -> ActionResult:
+        return ActionResult(
+            request_id=request_id,
+            status="question",
+            message=message,
+            question={"kind": "pc_configuration", "field": field, "action": "open_admin"},
+            state_quality="observed",
+        )
+
+    def _handle_app_launch(self, preset: ActionPreset, request_id: str | None, _value: float | None, variables: dict[str, Any]) -> ActionResult:
+        application_id = str(preset.config.get("application_id", "")).strip()
+        if application_id:
+            launch_application(application_id)
+            return self._result(f"{preset.name}を起動しました。", request_id)
+        command = str(preset.config.get("command", "")).strip()
+        if not command:
+            return self._question("起動するアプリが未設定です。PC側の編集画面で設定してください。", request_id, "command")
+        arguments = [str(item) for item in preset.config.get("arguments", [])]
+        rendered = [_render(item, variables) for item in arguments]
+        if command_looks_privileged(command, rendered) and not self._privileged_allowed(preset):
+            raise PermissionError("管理者権限を要求するコマンドは許可されていません。")
+        subprocess.Popen([_render(command, variables), *rendered], start_new_session=True)
+        return self._result(f"{preset.name}を起動しました。", request_id)
+
+    def _handle_app_rotate(self, preset: ActionPreset, request_id: str | None, _value: float | None, _variables: dict[str, Any]) -> ActionResult:
+        direction = preset.config.get("direction", "next")
+        if self.system == "darwin":
+            keys = ("cmd", "shift", "tab") if direction == "previous" else ("cmd", "tab")
+        else:
+            keys = ("alt", "shift", "tab") if direction == "previous" else ("alt", "tab")
+        self.input.hotkey(*keys)
+        return self._result("アプリを切り替えました。", request_id, quality="best_effort")
+
+    def _handle_url_open(self, preset: ActionPreset, request_id: str | None, _value: float | None, variables: dict[str, Any]) -> ActionResult:
+        url = str(preset.config.get("url", "")).strip()
+        if not url:
+            return self._question("URLが未設定です。PC側の編集画面で設定してください。", request_id, "url")
+        if not url.lower().startswith(("http://", "https://")):
+            raise ValueError("URLはhttp://またはhttps://で始めてください。")
+        webbrowser.open(_render(url, variables), new=2)
+        return self._result("Webページを開きました。", request_id)
+
+    def _handle_path_open(self, preset: ActionPreset, request_id: str | None, _value: float | None, variables: dict[str, Any]) -> ActionResult:
+        raw_path = str(preset.config.get("path", "")).strip()
+        if not raw_path:
+            return self._question("ファイルまたはフォルダのパスが未設定です。", request_id, "path")
+        path = Path(_render(os.path.expandvars(os.path.expanduser(raw_path)), variables))
+        if not path.exists():
+            raise FileNotFoundError(path)
+        if self.system == "windows":
+            os.startfile(str(path))  # type: ignore[attr-defined]
+        elif self.system == "darwin":
+            subprocess.Popen(["open", str(path)])
+        else:
+            opener = shutil.which("xdg-open") or shutil.which("gio")
+            if not opener:
+                raise RuntimeError("xdg-openまたはgioが見つかりません。")
+            args = [opener, "open", str(path)] if Path(opener).name == "gio" else [opener, str(path)]
+            subprocess.Popen(args)
+        return self._result(f"{path.name or path}を開きました。", request_id)
+
+    def _handle_text_type(self, preset: ActionPreset, request_id: str | None, _value: float | None, variables: dict[str, Any]) -> ActionResult:
+        text = str(preset.config.get("text", ""))
+        if not text:
+            return self._question("定型文が未設定です。", request_id, "text")
+        interval = max(0.0, min(float(preset.config.get("interval", 0.0)), 1.0))
+        self.input.type_text(_render(text, variables), interval)
+        return self._result("定型文を入力しました。", request_id)
+
+    def _handle_screenshot_take(self, preset: ActionPreset, request_id: str | None, _value: float | None, _variables: dict[str, Any]) -> ActionResult:
+        directory = self._transfer_dir()
+        prefix = self._safe_filename(str(preset.config.get("filename_prefix", "screenshot")))
+        path = directory / f"{prefix}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+        self._take_screenshot(path)
+        return self._result(
+            f"スクリーンショットを保存しました: {path.name}",
+            request_id,
+            state={"file": path.name},
+        )
+
+    def _handle_recording_toggle(self, preset: ActionPreset, request_id: str | None, _value: float | None, variables: dict[str, Any]) -> ActionResult:
+        if (
+            self._recording_process_authoritative
+            and self._recording_process
+            and self._recording_process.poll() is not None
+        ):
+            self._recording_process = None
+            self._recording_assumed = False
+
+        if self._recording_assumed:
+            self._stop_recording(preset, variables)
+            self._recording_assumed = False
+            self._recording_preset = None
+            self._recording_variables = {}
+            self._state["recording"] = False
+            return self._result("録画停止を実行しました。", request_id, state={"recording": False}, quality="best_effort")
+
+        self._start_recording(preset, variables)
+        self._recording_assumed = True
+        self._recording_preset = preset.model_copy(deep=True)
+        self._recording_variables = dict(variables)
+        self._state["recording"] = True
+        return self._result("録画開始を実行しました。", request_id, state={"recording": True}, quality="best_effort")
+
+    def _handle_audio_volume_delta(self, preset: ActionPreset, request_id: str | None, _value: float | None, _variables: dict[str, Any]) -> ActionResult:
+        delta = max(-100.0, min(100.0, float(preset.config.get("delta", 0))))
+        self._volume_delta(delta)
+        state = self._query_volume()
+        return self._result(
+            f"音量を{delta:+g}%変更しました。",
+            request_id,
+            state=state,
+            quality="observed" if state else "best_effort",
+        )
+
+    def _handle_audio_volume_set(self, _preset: ActionPreset, request_id: str | None, value: float | None, _variables: dict[str, Any]) -> ActionResult:
+        if value is None:
+            raise ValueError("音量値がありません。")
+        value = max(0.0, min(100.0, value))
+        self._volume_set(value)
+        observed_state = self._query_volume()
+        state = observed_state or {"volume": round(value)}
+        return self._result(
+            f"音量を{round(value)}%に設定しました。",
+            request_id,
+            state=state,
+            quality="observed" if observed_state else "assumed",
+        )
+
+    def _handle_audio_mute_toggle(self, _preset: ActionPreset, request_id: str | None, _value: float | None, _variables: dict[str, Any]) -> ActionResult:
+        self._mute_toggle()
+        state = self._query_volume()
+        return self._result(
+            "ミュートを切り替えました。",
+            request_id,
+            state=state,
+            quality="observed" if state and "muted" in state else "best_effort",
+        )
+
+    def _handle_media_play_pause(self, _preset: ActionPreset, request_id: str | None, _value: float | None, _variables: dict[str, Any]) -> ActionResult:
+        if self.system == "linux" and shutil.which("playerctl"):
+            subprocess.run(["playerctl", "play-pause"], check=True)
+        else:
+            self.input.hotkey("media_play_pause")
+        return self._result("再生／一時停止を切り替えました。", request_id, quality="best_effort")
+
+    def _handle_window_command(self, preset: ActionPreset, request_id: str | None, _value: float | None, _variables: dict[str, Any]) -> ActionResult:
+        command = str(preset.config.get("command", ""))
+        if command not in {"maximize", "minimize", "left", "right"}:
+            return self._question("ウィンドウ操作が未設定です。", request_id, "command")
+        self._window_command(command)
+        return self._result(f"ウィンドウ操作「{command}」を実行しました。", request_id, quality="best_effort")
+
+    def _handle_desktop_switch(self, preset: ActionPreset, request_id: str | None, _value: float | None, _variables: dict[str, Any]) -> ActionResult:
+        direction = preset.config.get("direction", "next")
+        arrow = "right" if direction == "next" else "left"
+        if self.system == "windows":
+            self.input.hotkey("ctrl", "win", arrow)
+        elif self.system == "darwin":
+            self.input.hotkey("ctrl", arrow)
+        elif shutil.which("xdotool"):
+            count = int(subprocess.check_output(["xdotool", "get_num_desktops"], text=True).strip())
+            current = int(subprocess.check_output(["xdotool", "get_desktop"], text=True).strip())
+            if count < 1:
+                raise RuntimeError("仮想デスクトップが見つかりません。")
+            offset = 1 if direction == "next" else -1
+            target = (current + offset) % count
+            subprocess.run(["xdotool", "set_desktop", str(target)], check=True)
+        else:
+            self.input.hotkey("ctrl", "alt", arrow)
+        return self._result("仮想デスクトップをローテーションしました。", request_id, quality="best_effort")
+
+    def _handle_pc_lock(self, _preset: ActionPreset, request_id: str | None, _value: float | None, _variables: dict[str, Any]) -> ActionResult:
+        if self.system == "windows":
+            if not ctypes.windll.user32.LockWorkStation():
+                raise OSError("LockWorkStation failed")
+        elif self.system == "darwin":
+            self.input.hotkey("ctrl", "cmd", "q")
+        else:
+            commands = [
+                ["loginctl", "lock-session"],
+                ["xdg-screensaver", "lock"],
+                ["gnome-screensaver-command", "-l"],
+            ]
+            for command in commands:
+                if shutil.which(command[0]):
+                    subprocess.run(command, check=True)
+                    break
+            else:
+                raise RuntimeError("PCロックコマンドが見つかりません。")
+        return self._result("PCをロックしました。", request_id)
+
+    def _handle_script_run(self, preset: ActionPreset, request_id: str | None, _value: float | None, variables: dict[str, Any]) -> ActionResult:
+        script_reference = str(preset.config.get("script_file", "")).strip()
+        local_script = resolve_script(script_reference) if script_reference else None
+        command = str(preset.config.get("command", "")).strip()
+        if script_reference and local_script is None:
+            raise FileNotFoundError("選択したローカル .sh ファイルが見つかりません。")
+        if local_script is None and not command:
+            return self._question("スクリプトのコマンドが未設定です。", request_id, "command")
+        arguments = preset.config.get("arguments", [])
+        if isinstance(arguments, str):
+            arguments = [line for line in arguments.splitlines() if line.strip()]
+        rendered_command = _render(command, variables) if local_script is None else "/bin/bash"
+        rendered_arguments = [_render(str(item), variables) for item in arguments]
+        if local_script is not None:
+            rendered_arguments.insert(0, str(local_script))
+        if command_looks_privileged(rendered_command, rendered_arguments) and not self._privileged_allowed(preset):
+            raise PermissionError("管理者権限を要求するコマンドはPC側で明示許可されていません。")
+
+        shell = bool(preset.config.get("shell", False))
+        wait = bool(preset.config.get("wait", False))
+        run_in_terminal = bool(preset.config.get("run_in_terminal", False))
+        cwd_raw = str(preset.config.get("working_directory", "")).strip()
+        cwd = Path(os.path.expandvars(os.path.expanduser(cwd_raw))) if cwd_raw else None
+        if cwd and not cwd.is_dir():
+            raise NotADirectoryError(cwd)
+
+        if run_in_terminal:
+            if self.system != "linux":
+                raise RuntimeError("端末での対話実行はLinuxでのみ利用できます。")
+            if shell:
+                terminal_command = _linux_terminal_launcher(
+                    ["bash", "-lc", _shell_join([rendered_command, *rendered_arguments])],
+                    keep_open=bool(preset.config.get("keep_terminal_open", False)),
+                )
+            else:
+                terminal_command = _linux_terminal_launcher(
+                    [rendered_command, *rendered_arguments],
+                    keep_open=bool(preset.config.get("keep_terminal_open", False)),
+                )
+            process = subprocess.Popen(terminal_command, cwd=cwd, text=True, start_new_session=True)
+            return self._result("端末でスクリプトを開始しました。", request_id, state={"pid": process.pid})
+        if shell:
+            command_line = _shell_join([rendered_command, *rendered_arguments])
+            process = subprocess.Popen(command_line, cwd=cwd, shell=True, text=True, start_new_session=True)
+        else:
+            process = subprocess.Popen([rendered_command, *rendered_arguments], cwd=cwd, text=True, start_new_session=True)
+        if wait:
+            return_code = process.wait(timeout=float(preset.config.get("timeout_seconds", 60)))
+            if return_code != 0:
+                raise RuntimeError(f"終了コード {return_code}")
+            return self._result("スクリプトが完了しました。", request_id, state={"return_code": return_code})
+        return self._result("スクリプトを開始しました。", request_id, state={"pid": process.pid})
+
+    def get_pc_clipboard(self) -> str:
+        self._ensure_clipboard()
+        if self.capabilities["clipboard"].get("backend") == "tkinter":
+            return self._tk_clipboard_backend().get_text()
+        value = pyperclip.paste()
+        return value if isinstance(value, str) else str(value)
+
+    def set_pc_clipboard(self, text: str) -> None:
+        self._ensure_clipboard()
+        if self.capabilities["clipboard"].get("backend") == "tkinter":
+            self._tk_clipboard_backend().set_text(text)
+            return
+        pyperclip.copy(text)
+
+    def _tk_clipboard_backend(self) -> TkClipboard:
+        if self._tk_clipboard is None:
+            self._tk_clipboard = TkClipboard()
+        return self._tk_clipboard
+
+    def _ensure_clipboard(self) -> None:
+        capability = self.capabilities.get("clipboard", {})
+        if not capability.get("supported"):
+            raise RuntimeError(capability.get("reason") or "PCのクリップボードを利用できません。")
+
+    def state_snapshot(self) -> dict[str, Any]:
+        snapshot = dict(self._state)
+        volume = self._query_volume()
+        if volume:
+            snapshot.update(volume)
+        if (
+            self._recording_process_authoritative
+            and self._recording_process
+            and self._recording_process.poll() is not None
+        ):
+            self._recording_process = None
+            self._recording_assumed = False
+        snapshot["recording"] = self._recording_assumed
+        return snapshot
+
+    def stop(self) -> None:
+        try:
+            self.input.release_all()
+        finally:
+            if self._recording_assumed and self._recording_preset:
+                try:
+                    self._stop_recording(self._recording_preset, self._recording_variables)
+                except Exception:
+                    if self._recording_process and self._recording_process.poll() is None:
+                        try:
+                            self._recording_process.terminate()
+                        except Exception:
+                            pass
+            elif self._recording_process and self._recording_process.poll() is None:
+                try:
+                    self._recording_process.send_signal(signal.SIGINT)
+                    self._recording_process.wait(timeout=4)
+                except Exception:
+                    self._recording_process.terminate()
+            self._recording_process = None
+            self._recording_process_authoritative = False
+            self._recording_assumed = False
+            self._recording_preset = None
+            self._recording_variables = {}
+            if self._tk_clipboard is not None:
+                self._tk_clipboard.stop()
+                self._tk_clipboard = None
+
+    def _privileged_allowed(self, preset: ActionPreset) -> bool:
+        config = self.store.config
+        return bool(config.server.allow_privileged_scripts and preset.privileged)
+
+    def _transfer_dir(self) -> Path:
+        configured = Path(os.path.expandvars(os.path.expanduser(self.store.config.server.transfer_directory)))
+        if not configured.is_absolute():
+            configured = self.store.data_dir / configured
+        configured.mkdir(parents=True, exist_ok=True)
+        return configured
+
+    @staticmethod
+    def _safe_filename(value: str) -> str:
+        cleaned = "".join(char for char in value if char.isalnum() or char in "-_").strip("._")
+        return cleaned or "capture"
+
+    def _take_screenshot(self, path: Path) -> None:
+        try:
+            from PIL import ImageGrab
+
+            image = ImageGrab.grab(all_screens=True)
+            image.save(path)
+            return
+        except Exception:
+            pass
+        if self.system == "darwin" and shutil.which("screencapture"):
+            subprocess.run(["screencapture", "-x", str(path)], check=True)
+            return
+        if shutil.which("gnome-screenshot"):
+            subprocess.run(["gnome-screenshot", "-f", str(path)], check=True)
+            return
+        if shutil.which("scrot"):
+            subprocess.run(["scrot", str(path)], check=True)
+            return
+        if shutil.which("import"):
+            subprocess.run(["import", "-window", "root", str(path)], check=True)
+            return
+        raise RuntimeError("スクリーンショット取得手段がありません。")
+
+    def _start_recording(self, preset: ActionPreset, variables: dict[str, Any]) -> None:
+        start_command = str(preset.config.get("start_command", "")).strip()
+        if start_command:
+            args = preset.config.get("start_arguments", [])
+            rendered_args = [_render(str(item), variables) for item in args]
+            if command_looks_privileged(start_command, rendered_args) and not self._privileged_allowed(preset):
+                raise PermissionError("管理者権限を要求する録画コマンドは許可されていません。")
+            shell = bool(preset.config.get("shell", False))
+            rendered_command = _render(start_command, variables)
+            if shell:
+                command_line = _shell_join([rendered_command, *rendered_args])
+                self._recording_process = subprocess.Popen(command_line, shell=True, text=True, start_new_session=True)
+            else:
+                self._recording_process = subprocess.Popen([rendered_command, *rendered_args], text=True, start_new_session=True)
+            self._recording_process_authoritative = not bool(str(preset.config.get("stop_command", "")).strip())
+            return
+        if self.system == "linux" and shutil.which("simplescreenrecorder"):
+            self._recording_process = subprocess.Popen(
+                ["simplescreenrecorder", "--start-hidden", "--start-recording"],
+                text=True,
+                start_new_session=True,
+            )
+            self._recording_process_authoritative = True
+            return
+        if self.system == "windows":
+            self.input.hotkey("win", "alt", "r")
+            self._recording_process_authoritative = False
+            return
+        raise RuntimeError("録画開始コマンドをPC側で設定してください。")
+
+    def _stop_recording(self, preset: ActionPreset, variables: dict[str, Any]) -> None:
+        stop_command = str(preset.config.get("stop_command", "")).strip()
+        if stop_command:
+            args = preset.config.get("stop_arguments", [])
+            rendered_args = [_render(str(item), variables) for item in args]
+            rendered_command = _render(stop_command, variables)
+            if command_looks_privileged(rendered_command, rendered_args) and not self._privileged_allowed(preset):
+                raise PermissionError("管理者権限を要求する録画停止コマンドは許可されていません。")
+            shell = bool(preset.config.get("shell", False))
+            if shell:
+                subprocess.run(_shell_join([rendered_command, *rendered_args]), check=True, shell=True, text=True)
+            else:
+                subprocess.run([rendered_command, *rendered_args], check=True)
+            self._recording_process = None
+        elif self._recording_process and self._recording_process.poll() is None:
+            self._recording_process.send_signal(signal.SIGINT)
+            try:
+                self._recording_process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self._recording_process.terminate()
+            self._recording_process = None
+        elif self.system == "windows":
+            self.input.hotkey("win", "alt", "r")
+        else:
+            raise RuntimeError("録画停止コマンドをPC側で設定してください。")
+        self._recording_process_authoritative = False
+
+    def _volume_delta(self, delta: float) -> None:
+        amount = max(1, round(abs(delta)))
+        if self.system == "darwin":
+            script = f"set volume output volume ((output volume of (get volume settings)) + ({delta}))"
+            subprocess.run(["osascript", "-e", script], check=True)
+            if delta > 0:
+                self._set_muted(False)
+            return
+        if self.system == "linux":
+            if shutil.which("wpctl"):
+                suffix = "+" if delta >= 0 else "-"
+                subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{amount}%{suffix}"], check=True)
+                if delta > 0:
+                    self._set_muted(False)
+                return
+            if shutil.which("pactl"):
+                sign = "+" if delta >= 0 else "-"
+                subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{sign}{amount}%"], check=True)
+                if delta > 0:
+                    self._set_muted(False)
+                return
+            if shutil.which("amixer"):
+                suffix = "+" if delta >= 0 else "-"
+                subprocess.run(["amixer", "sset", "Master", f"{amount}%{suffix}"], check=True)
+                if delta > 0:
+                    self._set_muted(False)
+                return
+        key = "media_volume_up" if delta >= 0 else "media_volume_down"
+        repeats = max(1, round(amount / 2))
+        for _ in range(repeats):
+            self.input.hotkey(key)
+
+    def _volume_set(self, value: float) -> None:
+        value = max(0, min(100, round(value)))
+        if self.system == "darwin":
+            subprocess.run(["osascript", "-e", f"set volume output volume {value}"], check=True)
+            if value > 0:
+                self._set_muted(False)
+            return
+        if self.system == "linux":
+            if shutil.which("wpctl"):
+                subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{value}%"], check=True)
+                if value > 0:
+                    self._set_muted(False)
+                return
+            if shutil.which("pactl"):
+                subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{value}%"], check=True)
+                if value > 0:
+                    self._set_muted(False)
+                return
+            if shutil.which("amixer"):
+                subprocess.run(["amixer", "sset", "Master", f"{value}%"], check=True)
+                if value > 0:
+                    self._set_muted(False)
+                return
+        # Portable fallback: drive to zero and then raise in roughly 2% steps.
+        for _ in range(60):
+            self.input.hotkey("media_volume_down")
+        for _ in range(round(value / 2)):
+            self.input.hotkey("media_volume_up")
+
+    def _mute_toggle(self) -> None:
+        if self.system == "darwin":
+            script = "set volume output muted not (output muted of (get volume settings))"
+            subprocess.run(["osascript", "-e", script], check=True)
+            return
+        if self.system == "linux":
+            if shutil.which("wpctl"):
+                subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], check=True)
+                return
+            if shutil.which("pactl"):
+                subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"], check=True)
+                return
+            if shutil.which("amixer"):
+                subprocess.run(["amixer", "sset", "Master", "toggle"], check=True)
+                return
+        self.input.hotkey("media_volume_mute")
+
+    def _set_muted(self, muted: bool) -> None:
+        enabled = "1" if muted else "0"
+        if self.system == "darwin":
+            value = "true" if muted else "false"
+            subprocess.run(["osascript", "-e", f"set volume output muted {value}"], check=True)
+            return
+        if self.system == "linux":
+            if shutil.which("wpctl"):
+                subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", enabled], check=True)
+                return
+            if shutil.which("pactl"):
+                subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", enabled], check=True)
+                return
+            if shutil.which("amixer"):
+                subprocess.run(["amixer", "sset", "Master", "mute" if muted else "unmute"], check=True)
+                return
+        observed = self._query_volume()
+        if observed.get("muted") is not muted:
+            self.input.hotkey("media_volume_mute")
+
+    def _query_volume(self) -> dict[str, Any]:
+        try:
+            if self.system == "darwin" and shutil.which("osascript"):
+                output = subprocess.check_output(
+                    ["osascript", "-e", "get volume settings"], text=True, timeout=2
+                )
+                state: dict[str, Any] = {}
+                for item in output.split(","):
+                    key, _, raw = item.strip().partition(":")
+                    if key == "output volume":
+                        state["volume"] = int(raw.strip())
+                    elif key == "output muted":
+                        state["muted"] = raw.strip().lower() == "true"
+                return state
+            if self.system == "linux" and shutil.which("wpctl"):
+                output = subprocess.check_output(
+                    ["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], text=True, timeout=2
+                ).strip()
+                parts = output.split()
+                state = {"volume": round(float(parts[1]) * 100)}
+                state["muted"] = "[MUTED]" in output
+                return state
+            if self.system == "linux" and shutil.which("pactl"):
+                volume_output = subprocess.check_output(
+                    ["pactl", "get-sink-volume", "@DEFAULT_SINK@"], text=True, timeout=2
+                )
+                mute_output = subprocess.check_output(
+                    ["pactl", "get-sink-mute", "@DEFAULT_SINK@"], text=True, timeout=2
+                )
+                percent = next(token for token in volume_output.split() if token.endswith("%"))
+                return {"volume": int(percent.rstrip("%")), "muted": mute_output.strip().endswith("yes")}
+        except Exception:
+            return {}
+        return {}
+
+    def _window_command(self, command: str) -> None:
+        if self.system == "windows":
+            mapping = {
+                "maximize": ("win", "up"),
+                "minimize": ("win", "down"),
+                "left": ("win", "left"),
+                "right": ("win", "right"),
+            }
+            self.input.hotkey(*mapping[command])
+            return
+        if self.system == "darwin":
+            scripts = {
+                "maximize": 'tell application "System Events" to tell first application process whose frontmost is true to set value of attribute "AXFullScreen" of window 1 to true',
+                "minimize": 'tell application "System Events" to tell first application process whose frontmost is true to set value of attribute "AXMinimized" of window 1 to true',
+                "left": 'tell application "Finder" to set b to bounds of window of desktop\ntell application "System Events" to tell first application process whose frontmost is true to set position of window 1 to {0, 0}\ntell application "System Events" to tell first application process whose frontmost is true to set size of window 1 to {((item 3 of b) / 2) as integer, item 4 of b}',
+                "right": 'tell application "Finder" to set b to bounds of window of desktop\ntell application "System Events" to tell first application process whose frontmost is true to set position of window 1 to {((item 3 of b) / 2) as integer, 0}\ntell application "System Events" to tell first application process whose frontmost is true to set size of window 1 to {((item 3 of b) / 2) as integer, item 4 of b}',
+            }
+            subprocess.run(["osascript", "-e", scripts[command]], check=True)
+            return
+        if command == "maximize" and shutil.which("wmctrl"):
+            subprocess.run(["wmctrl", "-r", ":ACTIVE:", "-b", "add,maximized_vert,maximized_horz"], check=True)
+            return
+        if command == "minimize" and shutil.which("xdotool"):
+            subprocess.run(["xdotool", "getactivewindow", "windowminimize"], check=True)
+            return
+        mapping = {
+            "maximize": ("win", "up"),
+            "minimize": ("win", "down"),
+            "left": ("win", "left"),
+            "right": ("win", "right"),
+        }
+        self.input.hotkey(*mapping[command])

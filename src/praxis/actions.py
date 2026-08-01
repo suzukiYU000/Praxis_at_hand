@@ -75,6 +75,7 @@ class ActionRunner:
     # Game Bar exposes encoded H.264 frames about half a second after capture.
     # This is encoder pipeline depth, separate from the variable hotkey/start delay.
     _GAMEBAR_ENCODER_PIPELINE_SECONDS = 0.55
+    _RECORDING_FINALIZE_TIMEOUT_SECONDS = 30.0
 
     def __init__(
         self,
@@ -91,6 +92,7 @@ class ActionRunner:
         self.system = platform.system().lower()
         self._recording_process: subprocess.Popen[str] | None = None
         self._recording_process_authoritative = False
+        self._recording_stdin_control = False
         self._recording_assumed = False
         self._recording_preset: ActionPreset | None = None
         self._recording_variables: dict[str, Any] = {}
@@ -244,6 +246,7 @@ class ActionRunner:
         ):
             self._recording_process = None
             self._recording_process_authoritative = False
+            self._recording_stdin_control = False
             self._recording_assumed = False
             self._recording_preset = None
             self._recording_variables = {}
@@ -489,6 +492,7 @@ class ActionRunner:
         ):
             self._recording_process = None
             self._recording_process_authoritative = False
+            self._recording_stdin_control = False
             self._recording_assumed = False
             self._recording_preset = None
             self._recording_variables = {}
@@ -505,19 +509,17 @@ class ActionRunner:
                 try:
                     self._stop_recording(self._recording_preset, self._recording_variables)
                 except Exception:
-                    if self._recording_process and self._recording_process.poll() is None:
-                        try:
-                            self._recording_process.terminate()
-                        except Exception:
-                            pass
+                    # A recorder that is still finalizing must not be terminated:
+                    # doing so can leave MP4 files without their moov index.
+                    pass
             elif self._recording_process and self._recording_process.poll() is None:
                 try:
-                    self._recording_process.send_signal(signal.SIGINT)
-                    self._recording_process.wait(timeout=4)
+                    self._finish_recording_process(self._recording_process)
                 except Exception:
-                    self._recording_process.terminate()
+                    pass
             self._recording_process = None
             self._recording_process_authoritative = False
+            self._recording_stdin_control = False
             self._recording_assumed = False
             self._recording_preset = None
             self._recording_variables = {}
@@ -571,6 +573,7 @@ class ActionRunner:
     def _start_recording(self, preset: ActionPreset, variables: dict[str, Any]) -> None:
         self._recording_process = None
         self._recording_process_authoritative = False
+        self._recording_stdin_control = False
         self._clear_recording_timing()
         start_command = str(preset.config.get("start_command", "")).strip()
         if start_command:
@@ -591,10 +594,12 @@ class ActionRunner:
         if self.system == "linux" and shutil.which("simplescreenrecorder"):
             self._recording_process = subprocess.Popen(
                 ["simplescreenrecorder", "--start-hidden", "--start-recording"],
+                stdin=subprocess.PIPE,
                 text=True,
                 start_new_session=True,
             )
             self._recording_process_authoritative = True
+            self._recording_stdin_control = True
             self._mark_recording_started()
             return
         if self.system == "windows":
@@ -626,19 +631,42 @@ class ActionRunner:
             else:
                 subprocess.run([rendered_command, *rendered_args], check=True)
             self._recording_process = None
+            self._recording_stdin_control = False
         elif self._recording_process and self._recording_process.poll() is None:
-            self._recording_process.send_signal(signal.SIGINT)
-            try:
-                self._recording_process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._recording_process.terminate()
+            self._finish_recording_process(self._recording_process)
             self._recording_process = None
+            self._recording_stdin_control = False
         elif self.system == "windows":
             self.input.hotkey("win", "alt", "r")
             self._wait_for_windows_capture_stop(self._recording_capture_path)
         else:
             raise RuntimeError("録画停止コマンドをPC側で設定してください。")
         self._recording_process_authoritative = False
+
+    def _finish_recording_process(self, process: subprocess.Popen[str]) -> None:
+        if self._recording_stdin_control:
+            if process.stdin is None:
+                raise RuntimeError("SimpleScreenRecorderの制御入力を利用できません。")
+            try:
+                # SimpleScreenRecorder documents these commands as its safe
+                # non-interactive save-and-exit path. record-save finalizes the
+                # container before quit closes the application.
+                process.stdin.write("record-save\nquit\n")
+                process.stdin.flush()
+            except (BrokenPipeError, OSError, ValueError) as exc:
+                if process.poll() is None:
+                    raise RuntimeError(
+                        "SimpleScreenRecorderへ保存指示を送信できませんでした。"
+                    ) from exc
+        else:
+            process.send_signal(signal.SIGINT)
+        try:
+            process.wait(timeout=self._RECORDING_FINALIZE_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                "録画ファイルの保存完了を確認できませんでした。ファイル破損を防ぐため、"
+                "録画プロセスは強制終了していません。"
+            ) from exc
 
     def _windows_capture_directory(self) -> Path:
         videos = Path.home() / "Videos"

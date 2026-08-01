@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -299,6 +300,91 @@ def test_recording_snapshot_uses_pc_monotonic_elapsed_time(runner: ActionRunner)
     assert snapshot["recording"] is True
     assert snapshot["recording_started_at"] == "2026-08-01T00:00:00+00:00"
     assert 2400 <= snapshot["recording_elapsed_ms"] <= 2700
+
+
+def test_simplescreenrecorder_uses_documented_save_commands(
+    runner: ActionRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.stdin = io.StringIO()
+            self.wait_timeouts: list[float] = []
+            self.signals: list[int] = []
+
+        def poll(self) -> None:
+            return None
+
+        def wait(self, *, timeout: float) -> int:
+            self.wait_timeouts.append(timeout)
+            return 0
+
+        def send_signal(self, value: int) -> None:
+            self.signals.append(value)
+
+    process = FakeProcess()
+    popen_calls: list[tuple[list[str], dict[str, object]]] = []
+    monkeypatch.setattr(
+        actions_module.shutil,
+        "which",
+        lambda name: "/usr/bin/simplescreenrecorder"
+        if name == "simplescreenrecorder"
+        else None,
+    )
+    monkeypatch.setattr(
+        actions_module.subprocess,
+        "Popen",
+        lambda command, **kwargs: (popen_calls.append((command, kwargs)) or process),
+    )
+    runner.system = "linux"
+    preset = ActionPreset(name="record", action_type="recording.toggle")
+
+    runner._start_recording(preset, {})
+    runner._stop_recording(preset, {})
+
+    assert popen_calls == [
+        (
+            ["simplescreenrecorder", "--start-hidden", "--start-recording"],
+            {
+                "stdin": actions_module.subprocess.PIPE,
+                "text": True,
+                "start_new_session": True,
+            },
+        )
+    ]
+    assert process.stdin.getvalue() == "record-save\nquit\n"
+    assert process.wait_timeouts == [runner._RECORDING_FINALIZE_TIMEOUT_SECONDS]
+    assert process.signals == []
+
+
+def test_recording_finalize_timeout_never_terminates_process(
+    runner: ActionRunner,
+) -> None:
+    class SlowProcess:
+        def __init__(self) -> None:
+            self.stdin = io.StringIO()
+            self.terminated = False
+
+        def poll(self) -> None:
+            return None
+
+        def wait(self, *, timeout: float) -> int:
+            raise actions_module.subprocess.TimeoutExpired("simplescreenrecorder", timeout)
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+    process = SlowProcess()
+    runner._recording_process = process  # type: ignore[assignment]
+    runner._recording_stdin_control = True
+
+    with pytest.raises(RuntimeError, match="強制終了していません"):
+        runner._stop_recording(
+            ActionPreset(name="record", action_type="recording.toggle"), {}
+        )
+
+    assert process.stdin.getvalue() == "record-save\nquit\n"
+    assert process.terminated is False
+    assert runner._recording_process is process
 
 
 def test_gamebar_frame_count_uses_recorded_h264_access_units(

@@ -9,9 +9,12 @@ from ctypes import wintypes
 
 class _Guid(ctypes.Structure):
     _fields_ = [
-        ("data1", wintypes.DWORD),
-        ("data2", wintypes.WORD),
-        ("data3", wintypes.WORD),
+        # ``ctypes.wintypes.DWORD`` is backed by ``c_ulong``.  It is 4 bytes
+        # on Windows but 8 bytes on 64-bit Linux, so importing this module on
+        # Linux used to turn a 16-byte GUID into a 24-byte structure and fail.
+        ("data1", ctypes.c_uint32),
+        ("data2", ctypes.c_uint16),
+        ("data3", ctypes.c_uint16),
         ("data4", ctypes.c_ubyte * 8),
     ]
 

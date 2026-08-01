@@ -186,7 +186,8 @@ simplescreenrecorder --start-hidden --start-recording
 
 - X11向け
 - 初回にSimpleScreenRecorder側で保存先やエンコード設定を済ませておく
-- Praxisが開始したプロセスへSIGINTを送り停止を試みる
+- 停止時は標準入力の `record-save` と `quit` を使い、動画コンテナの確定完了を待つ
+- 確定がタイムアウトしても、ファイル破損を避けるためプロセスを強制終了しない
 - 環境により標準入力コマンドまたはカスタム停止コマンドの方が確実
 
 ## 6. モバイルブラウザ対応

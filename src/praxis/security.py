@@ -28,15 +28,41 @@ def verify_secret(secret: str, expected_hash: str) -> bool:
 class PairToken:
     value: str
     expires_at: datetime
+    reserved: bool = False
 
 
 class PairTokenManager:
-    def __init__(self) -> None:
+    def __init__(self, previous_token_grace_seconds: int = 0) -> None:
         self._lock = threading.Lock()
         self._current: PairToken | None = None
+        self._reserved: dict[str, PairToken] = {}
+        self._previous_token_grace_seconds = max(0, previous_token_grace_seconds)
+
+    def _cleanup_locked(self, now: datetime) -> None:
+        if self._current and self._current.expires_at <= now:
+            grace_expiry = self._current.expires_at + timedelta(
+                seconds=self._previous_token_grace_seconds
+            )
+            if grace_expiry > now:
+                existing = self._reserved.get(self._current.value)
+                self._reserved[self._current.value] = PairToken(
+                    value=self._current.value,
+                    expires_at=max(
+                        grace_expiry,
+                        existing.expires_at if existing else grace_expiry,
+                    ),
+                    reserved=True,
+                )
+            self._current = None
+        self._reserved = {
+            value: token
+            for value, token in self._reserved.items()
+            if token.expires_at > now
+        }
 
     def issue(self, ttl_seconds: int) -> PairToken:
         with self._lock:
+            self._cleanup_locked(utc_now())
             self._current = PairToken(
                 value=secrets.token_urlsafe(32),
                 expires_at=utc_now() + timedelta(seconds=ttl_seconds),
@@ -45,21 +71,59 @@ class PairTokenManager:
 
     def current(self) -> PairToken | None:
         with self._lock:
-            if self._current and self._current.expires_at > utc_now():
-                return self._current
-            self._current = None
-            return None
+            self._cleanup_locked(utc_now())
+            return self._current
+
+    def verify(self, value: str) -> bool:
+        """Check a QR password without consuming it.
+
+        The browser page uses this to reject ordinary, password-free navigation.
+        The password is consumed only by the pairing or resume API.
+        """
+        with self._lock:
+            now = utc_now()
+            self._cleanup_locked(now)
+            current = self._current
+            if current is not None and secrets.compare_digest(current.value, value):
+                return True
+            return any(
+                secrets.compare_digest(token.value, value)
+                for token in self._reserved.values()
+            )
 
     def consume(self, value: str) -> bool:
         with self._lock:
+            now = utc_now()
+            self._cleanup_locked(now)
             current = self._current
-            if current is None or current.expires_at <= utc_now():
+            if current is not None and secrets.compare_digest(current.value, value):
                 self._current = None
-                return False
-            if not secrets.compare_digest(current.value, value):
-                return False
-            self._current = None
-            return True
+                self._reserved.pop(current.value, None)
+                return True
+            for token_value, token in list(self._reserved.items()):
+                if secrets.compare_digest(token.value, value):
+                    self._reserved.pop(token_value, None)
+                    return True
+            return False
+
+    def reserve(self, value: str, grace_seconds: int) -> PairToken | None:
+        """Reserve a scanned QR token once so camera-to-browser handoff can finish."""
+        with self._lock:
+            now = utc_now()
+            self._cleanup_locked(now)
+            for token in self._reserved.values():
+                if secrets.compare_digest(token.value, value):
+                    return token
+            current = self._current
+            if current is None or not secrets.compare_digest(current.value, value):
+                return None
+            reserved = PairToken(
+                value=current.value,
+                expires_at=now + timedelta(seconds=max(1, grace_seconds)),
+                reserved=True,
+            )
+            self._reserved[reserved.value] = reserved
+            return reserved
 
 
 @dataclass

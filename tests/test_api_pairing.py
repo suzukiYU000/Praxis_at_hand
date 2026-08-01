@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from conftest import pair_device
 from fastapi.testclient import TestClient
 
@@ -18,7 +20,11 @@ def test_pair_resume_and_bootstrap(client: TestClient, app) -> None:
 
     resumed = client.post(
         "/api/resume",
-        json={"device_id": paired["device_id"], "device_secret": paired["device_secret"]},
+        json={
+            "device_id": paired["device_id"],
+            "device_secret": paired["device_secret"],
+            "pair_token": app.state.runtime.pair_tokens.issue(300).value,
+        },
     )
     assert resumed.status_code == 200
     assert resumed.json()["session_token"] != paired["session_token"]
@@ -40,11 +46,72 @@ def test_pairing_token_cannot_be_reused(client: TestClient, app) -> None:
 
 def test_wrong_remembered_secret_is_rejected(client: TestClient, app) -> None:
     paired = pair_device(client, app)
+    token = app.state.runtime.pair_tokens.issue(300)
     response = client.post(
         "/api/resume",
-        json={"device_id": paired["device_id"], "device_secret": "wrong"},
+        json={
+            "device_id": paired["device_id"],
+            "device_secret": "wrong",
+            "pair_token": token.value,
+        },
     )
     assert response.status_code == 401
+    assert app.state.runtime.pair_tokens.verify(token.value)
+
+
+def test_remembered_device_can_reload_without_qr_within_one_hour(client: TestClient, app) -> None:
+    paired = pair_device(client, app)
+    credentials = {
+        "device_id": paired["device_id"],
+        "device_secret": paired["device_secret"],
+    }
+
+    first = client.post("/api/resume", json=credentials)
+    assert first.status_code == 200
+    assert first.json()["device_secret"] is None
+
+    second = client.post("/api/resume", json=credentials)
+    assert second.status_code == 200
+
+
+def test_reload_resume_expires_after_one_hour_and_fresh_qr_still_works(
+    client: TestClient, app
+) -> None:
+    paired = pair_device(client, app)
+    credentials = {
+        "device_id": paired["device_id"],
+        "device_secret": paired["device_secret"],
+    }
+
+    def expire_reload_window(config) -> None:
+        device = config.find_device(paired["device_id"])
+        assert device is not None
+        device.last_seen_at = (datetime.now(timezone.utc) - timedelta(hours=1, seconds=1)).isoformat()
+
+    app.state.runtime.store.mutate(expire_reload_window)
+    expired = client.post("/api/resume", json=credentials)
+    assert expired.status_code == 401
+    assert "1時間" in expired.json()["detail"]
+    assert client.post("/api/resume", json={**credentials, "pair_token": "wrong"}).status_code == 401
+
+    token = app.state.runtime.pair_tokens.issue(300)
+    request = {**credentials, "pair_token": token.value}
+    assert client.post("/api/resume", json=request).status_code == 200
+    assert client.post("/api/resume", json=request).status_code == 401
+
+
+def test_ordinary_url_cannot_open_mobile_control_page(client: TestClient, app) -> None:
+    assert client.get("/").status_code == 401
+    assert client.get("/pair").status_code == 401
+    assert client.get("/pair?t=wrong").status_code == 401
+    remembered_shell = client.get("/mobile")
+    assert remembered_shell.status_code == 200
+    assert "workspace" in remembered_shell.text
+
+    token = app.state.runtime.pair_tokens.issue(300)
+    response = client.get(f"/pair?t={token.value}")
+    assert response.status_code == 200
+    assert "workspace" in response.text
 
 
 def test_profile_switch_is_manual_and_persisted(client: TestClient, app) -> None:

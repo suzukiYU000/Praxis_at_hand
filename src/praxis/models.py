@@ -42,9 +42,8 @@ DEFAULT_PERMISSIONS = [
 class ServerSettings(BaseModel):
     display_name: str = "Praxis"
     local_hostname: str = Field(default_factory=lambda: f"praxis-{uuid4().hex[:8]}")
-    transfer_directory: str = "transfers"
+    transfer_directory: str = "share"
     max_upload_mb: int = Field(default=100, ge=1, le=2048)
-    pair_token_ttl_seconds: int = Field(default=300, ge=30, le=3600)
     session_ttl_hours: int = Field(default=168, ge=1, le=24 * 365)
     allow_privileged_scripts: bool = False
     hide_unsupported_mobile_components: bool = True
@@ -251,6 +250,7 @@ class PairRequest(BaseModel):
 class ResumeRequest(BaseModel):
     device_id: str
     device_secret: str
+    pair_token: str | None = None
 
 
 class SessionResponse(BaseModel):

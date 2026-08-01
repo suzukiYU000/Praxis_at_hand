@@ -64,7 +64,20 @@ ACTION_CATALOG: list[dict[str, Any]] = [
         "capability": "screenshot",
         "permission": Permission.ACTION_EXECUTE,
         "fields": [
-            {"key": "filename_prefix", "label": "ファイル名の接頭辞", "kind": "text", "default": "screenshot"}
+            {
+                "key": "filename_prefix",
+                "label": "ファイル名の接頭辞",
+                "kind": "text",
+                "default": "screenshot",
+                "help": "保存ファイル名の先頭部分です。日時と.pngは自動で追加されます。",
+            },
+            {
+                "key": "save_directory",
+                "label": "スクリーンショット保存先",
+                "kind": "text",
+                "default": "share",
+                "help": "相対パスはPraxisプロジェクトを基準にします。既定のshareを指定すると、スマートフォンとの受け渡し一覧にも表示されます。",
+            },
         ],
     },
     {

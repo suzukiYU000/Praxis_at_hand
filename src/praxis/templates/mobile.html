@@ -10,7 +10,7 @@
   <title>Praxis</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/static/base.css?v=6">
-  <link rel="stylesheet" href="/static/mobile.css?v=7">
+  <link rel="stylesheet" href="/static/mobile.css?v=16">
 </head>
 <body class="mobile-body">
   <div id="app" class="mobile-shell" aria-live="polite">
@@ -18,7 +18,10 @@
       <div class="brand-block">
         <span id="connectionDot" class="connection-dot" aria-hidden="true"></span>
         <div>
-          <p id="serverName" class="eyebrow">Praxis</p>
+          <div class="server-line">
+            <p id="serverName" class="eyebrow">Praxis</p>
+            <span id="connectionStatus" class="connection-status" data-state="connecting" role="status">接続中…</span>
+          </div>
           <h1 id="workspaceTitle">接続中</h1>
         </div>
       </div>
@@ -65,7 +68,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="/static/boot.js?v=9"></script>
-  <script src="/static/haptics.js?v=8"></script>
-  <script defer src="/static/mobile.js?v=15"></script>
+  <script src="/static/haptics.js?v=15"></script>
+  <script defer src="/static/mobile.js?v=32"></script>
 </body>
 </html>

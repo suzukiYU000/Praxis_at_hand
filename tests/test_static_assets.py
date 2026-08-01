@@ -11,8 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "src" / "praxis" / "static"
 
 
-def test_mobile_and_admin_pages_load(client: TestClient) -> None:
-    mobile = client.get("/")
+def test_mobile_and_admin_pages_load(client: TestClient, app) -> None:
+    token = app.state.runtime.pair_tokens.issue(300)
+    mobile = client.get(f"/pair?t={token.value}")
     admin = client.get("/admin")
     assert mobile.status_code == 200
     assert admin.status_code == 200
@@ -40,6 +41,13 @@ def test_frontend_has_no_external_runtime_assets() -> None:
         assert "http://" not in text
 
 
+def test_service_worker_never_caches_qr_password_urls() -> None:
+    service_worker = (STATIC / "sw.js").read_text(encoding="utf-8")
+    assert '"/"' not in service_worker
+    assert 'url.pathname.startsWith("/static/")' in service_worker
+    assert "cache.put" not in service_worker
+
+
 def test_mobile_boot_does_not_depend_on_haptics_loading() -> None:
     mobile = (STATIC / "mobile.js").read_text(encoding="utf-8")
     template = (ROOT / "src" / "praxis" / "templates" / "mobile.html").read_text(
@@ -48,9 +56,12 @@ def test_mobile_boot_does_not_depend_on_haptics_loading() -> None:
     assert "unavailableHaptics" in mobile
     assert "PraxisHaptics?.haptics" in mobile
     assert "/static/boot.js?v=9" in template
-    assert "/static/mobile.js?v=15" in template
-    assert "/static/haptics.js?v=8" in template
-    assert 'defer src="/static/mobile.js?v=15"' in template
+    assert "/static/mobile.css?v=16" in template
+    assert "/static/mobile.js?v=32" in template
+    assert "/static/haptics.js?v=15" in template
+    assert 'defer src="/static/mobile.js?v=32"' in template
+    assert 'history.replaceState(null, "", "/mobile")' in mobile
+    assert "await resume(null)" in mobile
 
 
 def test_haptics_are_decoupled_and_rate_limited() -> None:
@@ -62,12 +73,21 @@ def test_haptics_are_decoupled_and_rate_limited() -> None:
     assert "trusted, direct touch" in haptics
     assert "mobileHaptics.attachSurface(" in mobile
     assert "haptic_frequency_hz" in mobile
+    assert "selection: 4" in haptics
+    assert "success: 6" in haptics
+    assert "diagnostic: 6" in haptics
+    assert 'this.mode = "vibration-api"' in haptics
+    assert "status()" in haptics
+    assert 'case "haptic_test"' in mobile
+    assert 'type: "haptic_test_result"' in mobile
+    assert 'mobileHaptics.trigger("diagnostic")' in mobile
 
 
 def test_trackpad_can_rotate_and_fill_the_viewport() -> None:
     mobile = (STATIC / "mobile.js").read_text(encoding="utf-8")
     mobile_css = (STATIC / "mobile.css").read_text(encoding="utf-8")
     admin = (STATIC / "admin.js").read_text(encoding="utf-8")
+    admin_css = (STATIC / "admin.css").read_text(encoding="utf-8")
     admin_template = (
         ROOT / "src" / "praxis" / "templates" / "admin.html"
     ).read_text(encoding="utf-8")
@@ -96,7 +116,22 @@ def test_trackpad_can_rotate_and_fill_the_viewport() -> None:
     assert "ensureLocalScriptAction" in admin
     assert "revertChanges" in admin
     assert 'id="revertButton"' in admin_template
-    assert "/static/admin.js?v=10" in admin_template
+    assert "/static/admin.css?v=12" in admin_template
+    assert "/static/admin.js?v=15" in admin_template
+    assert 'name="praxis-admin-token"' in admin_template
+    assert 'headers.set("X-Praxis-Admin-Token", adminToken)' in admin
+    assert 'id="openShareFolderButton"' in admin_template
+    assert "/api/admin/open-share" in admin
+    assert 'id="hapticTestButton"' in admin_template
+    assert "/api/admin/test-haptics" in admin
+    assert ".qr-image[hidden], .qr-placeholder[hidden] { display: none; }" in admin_css
+    assert 'id="generateQrButton"' not in admin_template
+    assert "function scheduleQrRefresh" in admin
+    assert "state.qrExpiresAt - Date.now()" in admin
+    assert "直前のQRも更新後10分間有効" in admin
+    assert 'id="pairTtlInput"' not in admin_template
+    assert "generateQr();" in admin
+    assert "!server.pairing_token_expires_at" in admin
     assert "LEGACY_STORAGE_KEY" in mobile
     assert "iconMarkup(component.icon)" in mobile
     assert ".action-tile .tile-icon img" in mobile_css
@@ -106,11 +141,138 @@ def test_trackpad_can_rotate_and_fill_the_viewport() -> None:
     assert "width: 100vw" in mobile_css
     assert "rotation_degrees" in admin
     assert 'touchpad: "トラックパッド"' in admin
+    assert "let visualRotation = -rotation" in mobile
+    assert "visualRotation -= 90" in mobile
+    assert 'brand.style.setProperty("--trackpad-brand-rotation"' in mobile
+    assert "rotate(var(--trackpad-brand-rotation, 0deg))" in mobile_css
+
+
+def test_trackpad_brand_and_background_animation_are_lightweight() -> None:
+    mobile = (STATIC / "mobile.js").read_text(encoding="utf-8")
+    mobile_css = (STATIC / "mobile.css").read_text(encoding="utf-8")
+
+    assert 'class="touchpad-brand"' in mobile
+    assert '/static/praxis-trackpad-mark.png?v=1' in mobile
+    assert "1本指" not in mobile
+    assert "2本指" not in mobile
+    assert ".touchpad.maximized.dragging" in mobile_css
+    assert "var(--accent-soft)" not in mobile_css.split(".touchpad.dragging", 1)[1].split("}", 1)[0]
+    assert "@keyframes trackpad-ambient-drift" in mobile_css
+    assert "translate3d(" in mobile_css
+    assert "animation: none !important" in mobile_css
+    assert "canvas" not in mobile.lower()
+
+
+def test_volume_controls_require_an_intentional_completed_gesture() -> None:
+    mobile = (STATIC / "mobile.js").read_text(encoding="utf-8")
+
+    assert 'touchAction: "pan-y"' in mobile
+    assert "Math.hypot(dx, dy) < 8" in mobile
+    assert "if (Math.abs(event.clientY - startY) < 8) return" in mobile
+    assert "if (!stateKey) sendValue(input.value)" in mobile
+    assert "if (!stateKey) sendDial(value)" in mobile
+    assert "if (commit && adjusting)" in mobile
+    assert 'pointercancel", (event) => finish(event, false)' in mobile
+
+
+def test_volume_controls_share_one_displayed_value() -> None:
+    mobile = (STATIC / "mobile.js").read_text(encoding="utf-8")
+
+    assert "function syncSharedControlValue(stateKey, value, sourceCard)" in mobile
+    assert 'card._setStateValue?.(volume)' in mobile
+    assert "card._setStateValue = setDisplayedValue" in mobile
+    assert "syncSharedControlValue(stateKey, Number(input.value), card)" in mobile
+    assert "syncSharedControlValue(stateKey, value, card)" in mobile
+
+
+def test_action_buttons_show_results_and_never_queue_taps() -> None:
+    mobile = (STATIC / "mobile.js").read_text(encoding="utf-8")
+    mobile_css = (STATIC / "mobile.css").read_text(encoding="utf-8")
+
+    assert 'preset.action_type.startsWith("audio.") ? "volume" : null' in mobile
+    assert "if (state.buttonActionRequestId ||" in mobile
+    assert "if (options.buttonAction && state.buttonActionRequestId) return null" in mobile
+    assert "state.buttonActionRequestId = requestId" in mobile
+    assert "button.disabled = true" in mobile
+    assert 'settleAllActionRequests("error")' in mobile
+    assert 'element.classList.add(`result-${outcome}`)' in mobile
+    assert ".action-tile.pending { pointer-events: none" in mobile_css
+    assert ".action-tile.result-success .tile-result::before" in mobile_css
+    assert ".action-tile.result-error .tile-result::before" in mobile_css
+
+
+def test_recording_button_shows_active_state_and_elapsed_time() -> None:
+    mobile = (STATIC / "mobile.js").read_text(encoding="utf-8")
+    mobile_css = (STATIC / "mobile.css").read_text(encoding="utf-8")
+
+    assert "syncRecordingClock(pcState.recording, pcState.recording_elapsed_ms)" in mobile
+    assert "state.recordingStartedAt = Date.now() - elapsedMs" in mobile
+    assert "setInterval(updateRecordingIndicators, 1000)" in mobile
+    assert "formatRecordingElapsed" in mobile
+    assert "録画中 ${elapsed}" in mobile
+    assert 'stopping ? "停止確認中…" : "開始確認中…"' in mobile
+    assert ".action-tile.recording-confirming" in mobile_css
+    assert ".action-tile.recording-active" in mobile_css
+    assert "@keyframes recording-pulse" in mobile_css
+
+
+def test_connection_state_is_always_visible_in_the_header() -> None:
+    mobile = (STATIC / "mobile.js").read_text(encoding="utf-8")
+    mobile_css = (STATIC / "mobile.css").read_text(encoding="utf-8")
+    template = (ROOT / "src" / "praxis" / "templates" / "mobile.html").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'id="connectionStatus"' in template
+    assert "function setConnectionStatus(connectionState)" in mobile
+    assert 'reconnecting: "再接続中…"' in mobile
+    assert 'setConnectionStatus("reconnecting")' in mobile
+    assert '.connection-status[data-state="connected"]' in mobile_css
+    assert ".connection-dot.reconnecting" in mobile_css
+
+
+def test_tap_action_buttons_reject_long_touch_gestures() -> None:
+    mobile = (STATIC / "mobile.js").read_text(encoding="utf-8")
+    mobile_css = (STATIC / "mobile.css").read_text(encoding="utf-8")
+
+    assert "else attachIntentionalTap(button, invoke)" in mobile
+    assert "const rejectAfterMs = 600" in mobile
+    assert 'event.pointerType !== "touch" && event.pointerType !== "pen"' in mobile
+    assert "performance.now() < suppressClickUntil" in mobile
+    assert 'button.classList.add("tap-rejected")' in mobile
+    assert "長押しだったため実行しませんでした。" not in mobile
+    assert "@keyframes tap-rejected" in mobile_css
+    assert ".action-tile.tap-rejected" in mobile_css
+    assert 'if (interaction === "long_press") attachLongPress(button, invoke)' in mobile
+
+
+def test_file_download_buttons_show_loading_and_completion() -> None:
+    mobile = (STATIC / "mobile.js").read_text(encoding="utf-8")
+    mobile_css = (STATIC / "mobile.css").read_text(encoding="utf-8")
+
+    assert "function setTransferButtonBusy" in mobile
+    assert 'setTransferButtonBusy(button, true, "取得中…")' in mobile
+    assert 'button.textContent = "取得完了 ✓"' in mobile
+    assert 'button.textContent = "取得失敗 ×"' in mobile
+    assert ".file-row button.busy:disabled" in mobile_css
+
+
+def test_dynamic_parameters_have_help_bubbles() -> None:
+    admin = (STATIC / "admin.js").read_text(encoding="utf-8")
+    admin_css = (STATIC / "admin.css").read_text(encoding="utf-8")
+
+    assert "const componentParameterHelp" in admin
+    assert '"touchpad.interpolation_ms"' in admin
+    assert '"touchpad.inertia_ms"' in admin
+    assert "function parameterHelp(message)" in admin
+    assert 'button.textContent = "?"' in admin
+    assert 'bubble.setAttribute("role", "tooltip")' in admin
+    assert ".parameter-help-bubble" in admin_css
 
 
 def test_security_headers_are_applied(client) -> None:
     response = client.get("/")
-    assert response.status_code == 200
+    assert response.status_code == 401
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["x-frame-options"] == "DENY"
     assert response.headers["referrer-policy"] == "no-referrer"

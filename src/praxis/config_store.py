@@ -75,6 +75,9 @@ class ConfigStore:
                     LEGACY_HOST_PREFIX
                 )
                 migrated = True
+            if config.server.transfer_directory == "transfers":
+                config.server.transfer_directory = "share"
+                migrated = True
             if migrated:
                 self._config = config
                 self._save_locked()

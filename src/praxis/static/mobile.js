@@ -2,6 +2,7 @@ globalThis.PraxisBoot?.mark("mobile_started");
 
 const unavailableHaptics = Object.freeze({
   trigger() { return false; },
+  status() { return Object.freeze({ supported: false, mode: "none" }); },
   attach() {},
   attachSurface() { return null; },
   cancel() {},
@@ -25,6 +26,9 @@ const state = {
   pending: new Map(),
   actionRequests: new Map(),
   latestStateRequest: new Map(),
+  buttonActionRequestId: null,
+  recordingStartedAt: null,
+  recordingTimer: null,
   visible: !document.hidden,
   sensorStops: new Map(),
 };
@@ -35,6 +39,7 @@ const tabsEl = $("#workspaceTabs");
 const connectionScreen = $("#connectionScreen");
 const connectionTitle = $("#connectionTitle");
 const connectionMessage = $("#connectionMessage");
+const connectionStatus = $("#connectionStatus");
 const retryButton = $("#retryButton");
 const forgetButton = $("#forgetButton");
 const profileDialog = $("#profileDialog");
@@ -115,14 +120,16 @@ async function api(path, options = {}) {
   return type.includes("application/json") ? response.json() : response;
 }
 
-async function resume() {
+async function resume(pairToken) {
   if (!state.credentials?.device_id || !state.credentials?.device_secret) return false;
+  const request = {
+    device_id: state.credentials.device_id,
+    device_secret: state.credentials.device_secret,
+  };
+  if (pairToken) request.pair_token = pairToken;
   const payload = await api("/api/resume", {
     method: "POST",
-    body: JSON.stringify({
-      device_id: state.credentials.device_id,
-      device_secret: state.credentials.device_secret,
-    }),
+    body: JSON.stringify(request),
   });
   state.sessionToken = payload.session_token;
   return true;
@@ -146,30 +153,45 @@ async function pair(pairToken) {
   });
 }
 
-function showConnection(title, message, { retry = false, forget = false } = {}) {
+function setConnectionStatus(connectionState) {
+  const labels = {
+    connected: "接続中",
+    connecting: "接続中…",
+    reconnecting: "再接続中…",
+    disconnected: "切断",
+  };
+  const nextState = labels[connectionState] ? connectionState : "disconnected";
+  connectionStatus.textContent = labels[nextState];
+  connectionStatus.dataset.state = nextState;
+  const dot = $("#connectionDot");
+  dot.classList.toggle("connected", nextState === "connected");
+  dot.classList.toggle("reconnecting", nextState === "connecting" || nextState === "reconnecting");
+}
+
+function showConnection(title, message, { retry = false, forget = false, connectionState = "disconnected" } = {}) {
   connectionTitle.textContent = title;
   connectionMessage.textContent = message;
   retryButton.hidden = !retry;
   forgetButton.hidden = !forget;
   connectionScreen.classList.remove("hidden");
-  $("#connectionDot").classList.remove("connected");
+  setConnectionStatus(connectionState);
 }
 
-function hideConnection() {
+function hideConnection(connectionState = "connected") {
   connectionScreen.classList.add("hidden");
-  $("#connectionDot").classList.add("connected");
+  setConnectionStatus(connectionState);
 }
 
 async function initialize() {
   globalThis.PraxisBoot?.mark("initialize_started");
-  showConnection("PCへ接続しています", "同じネットワーク上のPraxisを確認しています。");
+  showConnection("PCへ接続しています", "同じネットワーク上のPraxisを確認しています。", { connectionState: "connecting" });
   state.credentials = loadCredentials();
   const pairToken = new URLSearchParams(location.search).get("t");
   try {
     let resumed = false;
     if (state.credentials) {
       try {
-        resumed = await resume();
+        resumed = await resume(pairToken);
       } catch {
         resumed = false;
       }
@@ -183,7 +205,7 @@ async function initialize() {
       await pair(pairToken);
       globalThis.PraxisBoot?.mark("pair_complete");
     }
-    history.replaceState(null, "", location.pathname);
+    history.replaceState(null, "", "/mobile");
     const bootstrap = await api("/api/mobile/bootstrap");
     globalThis.PraxisBoot?.mark("bootstrap_complete");
     applyBootstrap(bootstrap);
@@ -203,7 +225,7 @@ function applyBootstrap(payload) {
   const workspaceIds = currentProfile()?.workspaces.map((item) => item.id) || [];
   if (!workspaceIds.includes(state.activeWorkspaceId)) state.activeWorkspaceId = workspaceIds[0] || null;
   renderAll();
-  hideConnection();
+  hideConnection(state.ws?.readyState === WebSocket.OPEN ? "connected" : "connecting");
 }
 
 function currentProfile() {
@@ -226,11 +248,20 @@ function renderAll() {
   renderWorkspaceTabs();
   renderWorkspace();
   updateStatefulControls();
+  if (state.buttonActionRequestId) {
+    const metadata = state.actionRequests.get(state.buttonActionRequestId);
+    const activeElement = [...document.querySelectorAll(".action-tile")]
+      .find((button) => button.dataset.presetId === metadata?.presetId) || null;
+    setButtonActionLock(activeElement);
+  }
   mobileHaptics.attach(document);
 }
 
 function updateStatefulControls() {
   const pcState = state.bootstrap?.state || {};
+  if (typeof pcState.recording === "boolean") {
+    syncRecordingClock(pcState.recording, pcState.recording_elapsed_ms);
+  }
   document.querySelectorAll(".action-tile[data-action-type]").forEach((button) => {
     let active = false;
     let known = false;
@@ -240,19 +271,25 @@ function updateStatefulControls() {
       active = pcState.muted; known = true;
     }
     button.classList.toggle("active", known && active);
+    button.classList.toggle("recording-active", button.dataset.actionType === "recording.toggle" && known && active);
     if (button.hasAttribute("aria-pressed")) button.setAttribute("aria-pressed", String(known && active));
   });
+  updateRecordingIndicators();
 
   const volume = Number(pcState.volume);
   if (Number.isFinite(volume)) {
     document.querySelectorAll('[data-state-key="volume"]').forEach((card) => {
       if (card.dataset.interacting === "true") return;
-      const range = card.querySelector('input[type="range"]');
-      const output = card.querySelector("output");
-      if (range) { range.value = String(volume); if (output) output.textContent = String(volume); }
-      card.querySelector(".dial")?._setStateValue?.(volume);
+      card._setStateValue?.(volume);
     });
   }
+}
+
+function syncSharedControlValue(stateKey, value, sourceCard) {
+  if (!stateKey) return;
+  document.querySelectorAll(`[data-state-key="${stateKey}"]`).forEach((card) => {
+    if (card !== sourceCard) card._setStateValue?.(value);
+  });
 }
 
 function renderProfileButton() {
@@ -357,13 +394,80 @@ function renderButton(component, preset) {
   button.className = "action-tile";
   button.dataset.actionType = preset.action_type;
   button.dataset.presetId = preset.id;
+  button.dataset.defaultLabel = component.label || preset.name;
   button.style.setProperty("--hold-duration", `${component.config.hold_ms || 800}ms`);
-  button.innerHTML = `<span class="tile-icon" aria-hidden="true">${iconMarkup(component.icon)}</span><span class="tile-label">${escapeHtml(component.label || preset.name)}</span><span class="hold-progress"></span>`;
+  button.innerHTML = `<span class="tile-icon" aria-hidden="true">${iconMarkup(component.icon)}</span><span class="tile-label">${escapeHtml(component.label || preset.name)}</span><span class="tile-recording-status" aria-hidden="true"></span><span class="tile-result" aria-hidden="true"></span><span class="hold-progress"></span>`;
   const interaction = component.config.interaction || "tap";
+  const invoke = () => {
+    if (state.buttonActionRequestId || button.classList.contains("pending")) return;
+    const stateKey = preset.action_type === "recording.toggle"
+      ? "recording"
+      : preset.action_type.startsWith("audio.") ? "volume" : null;
+    sendAction(preset.id, null, null, { stateKey, settleElement: button, buttonAction: true });
+  };
   if (interaction === "toggle") button.setAttribute("aria-pressed", "false");
-  if (interaction === "long_press") attachLongPress(button, () => sendAction(preset.id));
-  else button.addEventListener("click", () => sendAction(preset.id));
+  if (interaction === "long_press") attachLongPress(button, invoke);
+  else attachIntentionalTap(button, invoke);
   return button;
+}
+
+function attachIntentionalTap(button, callback) {
+  const rejectAfterMs = 600;
+  const maxTravelPx = 10;
+  let contact = null;
+  let suppressClickUntil = 0;
+
+  const finish = (event, cancelled = false) => {
+    if (!contact || event.pointerId !== contact.pointerId) return;
+    clearTimeout(contact.timer);
+    const heldTooLong = contact.rejected || performance.now() - contact.startedAt >= rejectAfterMs;
+    const rejected = cancelled || contact.moved || heldTooLong;
+    if (rejected) {
+      suppressClickUntil = performance.now() + 800;
+      button.dataset.suppressNextClick = "true";
+      setTimeout(() => delete button.dataset.suppressNextClick, 820);
+    }
+    contact = null;
+  };
+
+  button.addEventListener("pointerdown", (event) => {
+    if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+    const nextContact = {
+      pointerId: event.pointerId,
+      startedAt: performance.now(),
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+      rejected: false,
+      timer: null,
+    };
+    nextContact.timer = setTimeout(() => {
+      if (contact !== nextContact) return;
+      nextContact.rejected = true;
+      mobileHaptics.trigger("selection");
+      button.classList.add("tap-rejected");
+      setTimeout(() => button.classList.remove("tap-rejected"), 320);
+    }, rejectAfterMs);
+    contact = nextContact;
+  });
+  button.addEventListener("pointermove", (event) => {
+    if (!contact || event.pointerId !== contact.pointerId) return;
+    if (Math.hypot(event.clientX - contact.startX, event.clientY - contact.startY) > maxTravelPx) {
+      contact.moved = true;
+    }
+  });
+  button.addEventListener("pointerup", (event) => finish(event));
+  button.addEventListener("pointercancel", (event) => finish(event, true));
+  button.addEventListener("contextmenu", (event) => event.preventDefault());
+  button.addEventListener("click", (event) => {
+    if (performance.now() < suppressClickUntil) {
+      event.preventDefault();
+      event.stopPropagation();
+      delete button.dataset.suppressNextClick;
+      return;
+    }
+    callback();
+  });
 }
 
 function attachLongPress(button, callback) {
@@ -400,19 +504,26 @@ function renderTouchpad(component) {
   card.className = "component-card touchpad";
   card.setAttribute("aria-label", component.label || "トラックパッド");
   let rotation = normalizeTrackpadRotation(component.config.rotation_degrees);
+  let visualRotation = -rotation;
   card.innerHTML = `
     <div class="trackpad-toolbar">
       <output data-trackpad-rotation>向き ${rotation}°</output>
       <button type="button" data-trackpad-rotate aria-label="操作方向を90度回転">90°回転</button>
       <button type="button" data-trackpad-maximize aria-pressed="false">最大化</button>
     </div>
-    <div class="touchpad-instruction"><strong>1本指</strong> カーソル・タップ・長押しドラッグ<br><strong>2本指</strong> スクロール・タップで右クリック</div>`;
+    <div class="touchpad-brand" aria-hidden="true">
+      <img src="/static/praxis-trackpad-mark.png?v=1" alt="" draggable="false">
+    </div>`;
   const rotationOutput = card.querySelector("[data-trackpad-rotation]");
   const rotateButton = card.querySelector("[data-trackpad-rotate]");
   const maximizeButton = card.querySelector("[data-trackpad-maximize]");
+  const brand = card.querySelector(".touchpad-brand");
+  brand.style.setProperty("--trackpad-brand-rotation", `${visualRotation}deg`);
   rotateButton.addEventListener("click", () => {
     rotation = (rotation + 90) % 360;
+    visualRotation -= 90;
     rotationOutput.textContent = `向き ${rotation}°`;
+    brand.style.setProperty("--trackpad-brand-rotation", `${visualRotation}deg`);
   });
   maximizeButton.addEventListener("click", () => {
     const maximized = card.classList.toggle("maximized");
@@ -768,15 +879,23 @@ function renderSlider(component, preset) {
   };
   const stateKey = preset.action_type === "audio.volume_set" ? "volume" : null;
   if (stateKey) card.dataset.stateKey = stateKey;
+  const setDisplayedValue = (next) => {
+    const normalized = Math.max(min, Math.min(max, min + Math.round((Number(next) - min) / step) * step));
+    input.value = String(normalized);
+    output.textContent = input.value;
+  };
+  card._setStateValue = setDisplayedValue;
   const sendValue = throttle((next) => {
     sendAction(preset.id, Number(next), null, { stateKey });
   }, 80);
   const applyValue = (next) => {
-    input.value = String(next);
+    setDisplayedValue(next);
     card.dataset.interacting = "true";
-    output.textContent = input.value;
+    syncSharedControlValue(stateKey, Number(input.value), card);
     pulseForValue(Number(input.value));
-    sendValue(input.value);
+    // Commit volume only at the end of a deliberate gesture. Other generic
+    // sliders retain their live-update behavior.
+    if (!stateKey) sendValue(input.value);
   };
   const settleValue = () => {
     sendValue.cancel();
@@ -785,11 +904,14 @@ function renderSlider(component, preset) {
   };
   const hapticSurface = mobileHaptics.attachSurface(
     rangeRow,
-    { touchAction: "none", borderRadius: "999px" },
+    { touchAction: "pan-y", borderRadius: "999px" },
   );
   if (hapticSurface) {
     input.classList.add("haptic-underlay");
     let activePointer = null;
+    let startX = 0;
+    let startY = 0;
+    let adjusting = false;
     const valueAt = (clientX) => {
       const bounds = input.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (clientX - bounds.left) / (bounds.width || 1)));
@@ -800,22 +922,38 @@ function renderSlider(component, preset) {
     hapticSurface.addEventListener("pointerdown", (event) => {
       if (activePointer !== null) return;
       activePointer = event.pointerId;
+      startX = event.clientX;
+      startY = event.clientY;
+      adjusting = false;
       hapticSurface.setPointerCapture(event.pointerId);
-      updateFromPointer(event);
     });
     hapticSurface.addEventListener("pointermove", (event) => {
-      if (event.pointerId === activePointer) updateFromPointer(event);
+      if (event.pointerId !== activePointer) return;
+      if (!adjusting) {
+        const dx = event.clientX - startX;
+        const dy = event.clientY - startY;
+        if (Math.hypot(dx, dy) < 8) return;
+        if (Math.abs(dx) <= Math.abs(dy)) return;
+        adjusting = true;
+      }
+      updateFromPointer(event);
     });
     const finish = (event, commit) => {
       if (event.pointerId !== activePointer) return;
-      if (commit) {
+      if (commit && adjusting) {
         updateFromPointer(event);
         settleValue();
+      } else {
+        sendValue.cancel();
+        delete card.dataset.interacting;
+        updateStatefulControls();
       }
       activePointer = null;
+      adjusting = false;
     };
     hapticSurface.addEventListener("pointerup", (event) => finish(event, true));
     hapticSurface.addEventListener("pointercancel", (event) => finish(event, false));
+    hapticSurface.addEventListener("lostpointercapture", (event) => finish(event, false));
   } else {
     input.addEventListener("input", () => applyValue(input.value));
     input.addEventListener("change", settleValue);
@@ -847,6 +985,8 @@ function renderDial(component, preset) {
   let lastHapticValue = value;
   let startY = 0;
   let startValue = value;
+  let activePointer = null;
+  let adjusting = false;
   const stateKey = preset.action_type === "audio.volume_set" ? "volume" : null;
   const update = (next, emit = true) => {
     value = Math.max(min, Math.min(max, Math.round(next / step) * step));
@@ -854,45 +994,66 @@ function renderDial(component, preset) {
     circle.style.strokeDashoffset = String(circumference * (1 - ratio));
     valueEl.textContent = String(value);
     dial.setAttribute("aria-valuenow", String(value));
+    if (stateKey && emit) syncSharedControlValue(stateKey, value, card);
     if (emit) {
       if (Math.abs(value - lastHapticValue) >= hapticStep && hapticRate.trigger("selection")) {
         lastHapticValue = value;
       }
-      sendDial(value);
+      if (!stateKey) sendDial(value);
     }
   };
   const sendDial = throttle((next) => sendAction(preset.id, next, null, { stateKey }), 80);
-  dial._setStateValue = (next) => update(Number(next), false);
+  card._setStateValue = (next) => update(Number(next), false);
   if (stateKey) card.dataset.stateKey = stateKey;
   update(value, false);
   interactionTarget.addEventListener("pointerdown", (event) => {
+    if (activePointer !== null) return;
     if (!hapticSurface) event.preventDefault();
+    activePointer = event.pointerId;
+    adjusting = false;
     interactionTarget.setPointerCapture(event.pointerId);
-    card.dataset.interacting = "true";
     startY = event.clientY;
     startValue = value;
-    mobileHaptics.trigger("selection");
   });
   interactionTarget.addEventListener("pointermove", (event) => {
-    if (!interactionTarget.hasPointerCapture(event.pointerId)) return;
+    if (event.pointerId !== activePointer || !interactionTarget.hasPointerCapture(event.pointerId)) return;
     if (!hapticSurface) event.preventDefault();
+    if (!adjusting) {
+      if (Math.abs(event.clientY - startY) < 8) return;
+      adjusting = true;
+      card.dataset.interacting = "true";
+      mobileHaptics.trigger("selection");
+    }
     const span = max - min;
     update(startValue + (startY - event.clientY) / 180 * span);
   });
-  const finish = () => {
+  const finish = (event, commit) => {
+    if (event.pointerId !== activePointer) return;
     sendDial.cancel();
-    sendAction(preset.id, value, null, { stateKey, settleElement: card });
-    hapticRate.trigger("selection", true);
+    if (commit && adjusting) {
+      sendAction(preset.id, value, null, { stateKey, settleElement: card });
+      hapticRate.trigger("selection", true);
+    } else {
+      if (stateKey) {
+        update(startValue, false);
+        syncSharedControlValue(stateKey, startValue, card);
+      }
+      delete card.dataset.interacting;
+      updateStatefulControls();
+    }
+    activePointer = null;
+    adjusting = false;
   };
-  interactionTarget.addEventListener("pointerup", finish);
-  interactionTarget.addEventListener("pointercancel", finish);
+  interactionTarget.addEventListener("pointerup", (event) => finish(event, true));
+  interactionTarget.addEventListener("pointercancel", (event) => finish(event, false));
+  interactionTarget.addEventListener("lostpointercapture", (event) => finish(event, false));
   dial.addEventListener("keydown", (event) => {
     if (event.key === "ArrowUp" || event.key === "ArrowRight") {
-      event.preventDefault(); update(value + step, false);
+      event.preventDefault(); update(value + step);
       sendAction(preset.id, value, null, { stateKey });
     }
     if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
-      event.preventDefault(); update(value - step, false);
+      event.preventDefault(); update(value - step);
       sendAction(preset.id, value, null, { stateKey });
     }
   });
@@ -951,7 +1112,7 @@ function renderTransfer(component) {
       status.textContent = `${file.name}をPCへ送信中…`;
       try {
         const result = await uploadFile(file);
-        status.textContent = `送信完了: ${result.name}（${formatBytes(result.size)}）／保存先: ${result.saved_to}`;
+        status.textContent = `送信完了: ${result.name}（${formatBytes(result.size)}）／保存先フォルダ: ${result.saved_to}`;
         addFeedback(`送信完了: ${result.name}`, "ok");
         toast(`${result.name}をPCへ送りました。`);
       } catch (error) {
@@ -964,7 +1125,7 @@ function renderTransfer(component) {
     event.target.value = "";
     if (canDownload && files.length) refreshFileList(card);
   });
-  card.querySelector("[data-refresh-files]")?.addEventListener("click", () => refreshFileList(card));
+  card.querySelector("[data-refresh-files]")?.addEventListener("click", (event) => refreshFileList(card, event.currentTarget));
   card._setClipboardText = (text) => { textarea.value = text; textarea.focus(); };
   return card;
 }
@@ -975,8 +1136,18 @@ async function uploadFile(file) {
   return api("/api/mobile/upload", { method: "POST", body: form });
 }
 
-async function refreshFileList(card) {
+function setTransferButtonBusy(button, busy, label = "取得") {
+  if (!button) return;
+  if (!button.dataset.defaultLabel) button.dataset.defaultLabel = button.textContent.trim();
+  button.disabled = busy;
+  button.classList.toggle("busy", busy);
+  button.setAttribute("aria-busy", String(busy));
+  button.textContent = busy ? label : button.dataset.defaultLabel;
+}
+
+async function refreshFileList(card, triggerButton = null) {
   const list = card.querySelector(".file-list");
+  setTransferButtonBusy(triggerButton, true, "一覧を取得中…");
   list.innerHTML = "<p class='fine-print'>読み込み中…</p>";
   try {
     const payload = await api("/api/mobile/files");
@@ -989,13 +1160,20 @@ async function refreshFileList(card) {
       const row = document.createElement("div");
       row.className = "file-row";
       row.innerHTML = `<span>${escapeHtml(file.name)} · ${formatBytes(file.size)}</span><button type="button">取得</button>`;
-      row.querySelector("button").addEventListener("click", () => downloadFile(file.name));
+      row.querySelector("button").addEventListener("click", (event) => downloadFile(file.name, event.currentTarget, card));
       list.append(row);
     }
-  } catch (error) { list.innerHTML = `<p class="fine-print">${escapeHtml(error.message)}</p>`; }
+  } catch (error) {
+    list.innerHTML = `<p class="fine-print">${escapeHtml(error.message)}</p>`;
+  } finally {
+    setTransferButtonBusy(triggerButton, false);
+  }
 }
 
-async function downloadFile(filename) {
+async function downloadFile(filename, button, card) {
+  const status = card.querySelector(".transfer-status");
+  setTransferButtonBusy(button, true, "取得中…");
+  status.textContent = `${filename}をPCから取得中…`;
   try {
     const response = await api(`/api/mobile/files/${encodeURIComponent(filename)}`);
     const blob = await response.blob();
@@ -1005,7 +1183,22 @@ async function downloadFile(filename) {
     anchor.download = filename;
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } catch (error) { toast(error.message, true); }
+    button.classList.add("complete");
+    button.textContent = "取得完了 ✓";
+    status.textContent = `取得完了: ${filename}`;
+    addFeedback(`取得完了: ${filename}`, "ok");
+    mobileHaptics.trigger("success");
+  } catch (error) {
+    button.classList.add("failed");
+    button.textContent = "取得失敗 ×";
+    status.textContent = `取得失敗: ${error.message}`;
+    toast(error.message, true);
+  } finally {
+    setTimeout(() => {
+      button.classList.remove("busy", "complete", "failed");
+      setTransferButtonBusy(button, false);
+    }, 900);
+  }
 }
 
 function renderJoystick(component) {
@@ -1170,19 +1363,54 @@ async function selectProfile(profileId) {
 }
 
 function sendAction(presetId, value = null, variables = null, options = {}) {
+  if (options.buttonAction && state.buttonActionRequestId) return null;
   const requestId = uid();
   const metadata = {
+    presetId,
     stateKey: options.stateKey || null,
     settleElement: options.settleElement || null,
+    buttonAction: Boolean(options.buttonAction),
   };
   state.actionRequests.set(requestId, metadata);
   if (metadata.stateKey) state.latestStateRequest.set(metadata.stateKey, requestId);
-  const sent = send({ type: "action", request_id: requestId, preset_id: presetId, ...(value !== null ? { value } : {}), ...(variables ? { variables } : {}) });
-  if (!sent) {
-    state.actionRequests.delete(requestId);
-    if (metadata.settleElement) delete metadata.settleElement.dataset.interacting;
+  if (metadata.buttonAction) {
+    state.buttonActionRequestId = requestId;
+    setButtonActionLock(metadata.settleElement);
   }
+  const sent = send({ type: "action", request_id: requestId, preset_id: presetId, ...(value !== null ? { value } : {}), ...(variables ? { variables } : {}) });
+  if (!sent) settleActionRequest(requestId, "error");
   return requestId;
+}
+
+function setButtonActionLock(activeElement = null) {
+  document.querySelectorAll(".action-tile").forEach((button) => {
+    if (button === activeElement) {
+      clearTimeout(button._outcomeTimer);
+      button.classList.remove("result-success", "result-error", "result-question");
+    }
+    button.disabled = true;
+    button.classList.toggle("pending", button === activeElement);
+    button.classList.toggle("input-locked", button !== activeElement);
+    if (button === activeElement) {
+      button.setAttribute("aria-busy", "true");
+      if (button.dataset.actionType === "recording.toggle") {
+        const stopping = state.bootstrap?.state?.recording === true;
+        button.classList.add("recording-confirming");
+        const status = button.querySelector(".tile-recording-status");
+        if (status) status.textContent = stopping ? "停止確認中…" : "開始確認中…";
+      }
+    }
+  });
+}
+
+function clearButtonActionLock() {
+  state.buttonActionRequestId = null;
+  document.querySelectorAll(".action-tile").forEach((button) => {
+    button.disabled = false;
+    button.classList.remove("pending", "input-locked", "recording-confirming");
+    button.removeAttribute("aria-busy");
+  });
+  updateRecordingIndicators();
 }
 
 function send(payload) {
@@ -1208,6 +1436,7 @@ function connectWebSocket() {
   ws.addEventListener("message", (event) => handleMessage(JSON.parse(event.data)));
   ws.addEventListener("close", (event) => {
     clearInterval(state.heartbeatTimer);
+    settleAllActionRequests("error");
     stopAllSensors();
     if (!state.visible) return;
     if (event.code === 4409) {
@@ -1217,7 +1446,7 @@ function connectWebSocket() {
     } else if (event.code === 4000) {
       showConnection("PCから切断されました", "再接続する場合はボタンを押してください。", { retry: true, forget: true });
     } else {
-      showConnection("一時的に切断されました", "PCと同じネットワークに接続されていることを確認してください。", { retry: true, forget: true });
+      showConnection("一時的に切断されました", "PCと同じネットワークに接続されていることを確認してください。", { retry: true, forget: true, connectionState: "reconnecting" });
       state.reconnectTimer = setTimeout(reconnect, 1800);
     }
   });
@@ -1226,17 +1455,81 @@ function connectWebSocket() {
 
 async function reconnect() {
   if (!state.visible) return;
+  setConnectionStatus("reconnecting");
   try {
-    await resume();
+    try {
+      if (!state.sessionToken) throw new Error("Session expired");
+      await api("/api/mobile/bootstrap");
+    } catch {
+      state.sessionToken = null;
+      await resume(null);
+      await api("/api/mobile/bootstrap");
+    }
     connectWebSocket();
   } catch {
-    showConnection("再接続できません", "PC側でPraxisが起動しているか確認してください。", { retry: true, forget: true });
+    showConnection("QRコードが必要です", "前回の認証から1時間を超えています。PC側で新しいQRコードを生成して読み取ってください。", { forget: true });
   }
+}
+
+function syncRecordingClock(recording, pcElapsedMs = 0) {
+  if (recording) {
+    const elapsedMs = Math.max(0, Number(pcElapsedMs) || 0);
+    if (!state.recordingStartedAt) {
+      state.recordingStartedAt = Date.now() - elapsedMs;
+    } else {
+      const localElapsedMs = Date.now() - state.recordingStartedAt;
+      if (elapsedMs > localElapsedMs + 250) {
+        state.recordingStartedAt = Date.now() - elapsedMs;
+      }
+    }
+    if (!state.recordingTimer) state.recordingTimer = setInterval(updateRecordingIndicators, 1000);
+    return;
+  }
+  state.recordingStartedAt = null;
+  clearInterval(state.recordingTimer);
+  state.recordingTimer = null;
+}
+
+function formatRecordingElapsed() {
+  const totalSeconds = Math.max(0, Math.floor((Date.now() - state.recordingStartedAt) / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return hours
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
+    : `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function updateRecordingIndicators() {
+  const recording = state.bootstrap?.state?.recording === true && Boolean(state.recordingStartedAt);
+  const elapsed = recording ? formatRecordingElapsed() : "";
+  document.querySelectorAll('.action-tile[data-action-type="recording.toggle"]').forEach((button) => {
+    const label = button.dataset.defaultLabel || "録画";
+    const status = button.querySelector(".tile-recording-status");
+    button.classList.toggle("recording-active", recording);
+    if (status) status.textContent = recording ? `録画中 ${elapsed}` : "";
+    button.setAttribute("aria-label", recording ? `${label}、録画中 ${elapsed}` : label);
+  });
 }
 
 function handleMessage(message) {
   switch (message.type) {
     case "bootstrap": applyBootstrap(message.payload); break;
+    case "haptic_test": {
+      const hapticStatus = mobileHaptics.status?.() || { supported: false, mode: "none" };
+      const userActivated = navigator.userActivation?.hasBeenActive ?? true;
+      const accepted = hapticStatus.supported && userActivated
+        ? mobileHaptics.trigger("diagnostic")
+        : false;
+      send({
+        type: "haptic_test_result",
+        request_id: message.request_id,
+        supported: hapticStatus.supported,
+        accepted,
+        user_activated: userActivated,
+      });
+      break;
+    }
     case "action_result": handleActionResult(message.result); break;
     case "clipboard_value": {
       const transfer = document.querySelector(".transfer-text");
@@ -1245,7 +1538,7 @@ function handleMessage(message) {
       break;
     }
     case "error": {
-      settleActionRequest(message.request_id);
+      settleActionRequest(message.request_id, "error");
       toast(message.message || "操作に失敗しました。", true);
       addFeedback(message.message || "操作に失敗しました。", "error");
       break;
@@ -1257,13 +1550,13 @@ function handleMessage(message) {
 
 function handleActionResult(result) {
   const metadata = state.actionRequests.get(result.request_id);
-  state.actionRequests.delete(result.request_id);
   const isLatestState =
     !metadata?.stateKey || state.latestStateRequest.get(metadata.stateKey) === result.request_id;
-  if (metadata?.settleElement && isLatestState) delete metadata.settleElement.dataset.interacting;
   const isError = result.status === "error" || result.status === "unsupported";
+  const outcome = result.status === "question" ? "question" : isError ? "error" : "success";
+  settleActionRequest(result.request_id, isLatestState ? outcome : null);
   addFeedback(result.message, isError ? "error" : "ok", result.state_quality);
-  toast(result.message, isError);
+  if (!metadata?.buttonAction || isError) toast(result.message, isError);
   if (result.status === "question") {
     $("#questionMessage").textContent = result.message;
     questionDialog.showModal();
@@ -1274,10 +1567,34 @@ function handleActionResult(result) {
   }
 }
 
-function settleActionRequest(requestId) {
+function settleActionRequest(requestId, outcome = null) {
   const metadata = state.actionRequests.get(requestId);
   state.actionRequests.delete(requestId);
-  if (metadata?.settleElement) delete metadata.settleElement.dataset.interacting;
+  if (!metadata) return;
+  if (metadata.buttonAction && state.buttonActionRequestId === requestId) clearButtonActionLock();
+  settleInteractionElement(metadata.settleElement, outcome);
+}
+
+function settleAllActionRequests(outcome = null) {
+  for (const requestId of [...state.actionRequests.keys()]) settleActionRequest(requestId, outcome);
+}
+
+function settleInteractionElement(element, outcome = null) {
+  if (!element) return;
+  delete element.dataset.interacting;
+  element.classList.remove("pending");
+  element.removeAttribute("aria-busy");
+  if (outcome && element.matches?.(".action-tile")) showActionOutcome(element, outcome);
+}
+
+function showActionOutcome(element, outcome) {
+  clearTimeout(element._outcomeTimer);
+  element.classList.remove("result-success", "result-error", "result-question");
+  element.classList.add(`result-${outcome}`);
+  mobileHaptics.trigger(outcome === "success" ? "success" : "warning");
+  element._outcomeTimer = setTimeout(() => {
+    element.classList.remove("result-success", "result-error", "result-question");
+  }, 720);
 }
 
 function toast(message, error = false) {
@@ -1355,7 +1672,7 @@ $("#profileButton").addEventListener("click", () => profileDialog.showModal());
 document.addEventListener("click", (event) => {
   const control = event.target.closest("button, .file-picker-label");
   const nativeHaptic = event.target.matches?.("[data-haptic-trigger]");
-  if (control && !nativeHaptic && !control.disabled && !control.classList.contains("busy")) {
+  if (control && !nativeHaptic && control.dataset.haptic !== "off" && !control.disabled && !control.classList.contains("busy") && control.dataset.suppressNextClick !== "true") {
     mobileHaptics.trigger(control.classList.contains("destructive") ? "warning" : "selection");
   }
 }, true);

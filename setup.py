@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import ctypes
+import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -12,8 +16,71 @@ from pathlib import Path
 MINIMUM_PYTHON = (3, 10)
 BOOTSTRAP_DIRECTORY = ".praxis-bootstrap"
 UV_REQUIREMENT = "uv>=0.8,<1"
+DEFAULT_PORT = 8765
+WINDOWS_FIREWALL_RULE = "Praxis (TCP {port}, Local subnet)"
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+def _powershell_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def windows_firewall_script(program: Path, port: int) -> str:
+    rule_name = WINDOWS_FIREWALL_RULE.format(port=port)
+    return "; ".join(
+        [
+            f"$name = {_powershell_literal(rule_name)}",
+            "$existing = Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue",
+            "if ($existing) { $existing | Remove-NetFirewallRule }",
+            "New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow "
+            f"-Protocol TCP -LocalPort {port} -Profile Any -RemoteAddress LocalSubnet "
+            f"-Program {_powershell_literal(str(program))} | Out-Null",
+        ]
+    )
+
+
+def linux_firewall_commands(
+    firewall: str,
+    port: int,
+    subnets: Sequence[str],
+    *,
+    privilege_prefix: Sequence[str] = (),
+) -> list[list[str]]:
+    prefix = list(privilege_prefix)
+    if firewall == "ufw":
+        return [
+            [
+                *prefix,
+                "ufw",
+                "allow",
+                "from",
+                subnet,
+                "to",
+                "any",
+                "port",
+                str(port),
+                "proto",
+                "tcp",
+                "comment",
+                "Praxis",
+            ]
+            for subnet in subnets
+        ]
+    if firewall == "firewalld":
+        commands = [
+            [
+                *prefix,
+                "firewall-cmd",
+                "--permanent",
+                "--add-rich-rule",
+                f'rule family="ipv4" source address="{subnet}" '
+                f'port port="{port}" protocol="tcp" accept',
+            ]
+            for subnet in subnets
+        ]
+        return [*commands, [*prefix, "firewall-cmd", "--reload"]]
+    raise RuntimeError(f"未対応のLinuxファイアウォールです: {firewall}")
 
 
 def uv_executable_name() -> str:
@@ -101,6 +168,169 @@ def setup_environment(
     return uv
 
 
+def reusable_environment_uv(
+    project_root: Path, *, runner: Runner = subprocess.run
+) -> Path | None:
+    """Return uv when the existing Praxis environment can run without syncing."""
+    migrate_legacy_bootstrap(project_root)
+    uv = find_uv(project_root)
+    if uv is None:
+        return None
+    result = runner(
+        [
+            str(uv),
+            "run",
+            "--no-sync",
+            "python",
+            "-c",
+            "import praxis",
+        ],
+        check=False,
+        cwd=project_root,
+        capture_output=True,
+        text=True,
+    )
+    return uv if result.returncode == 0 else None
+
+
+def praxis_python_path(project_root: Path, uv: Path, *, runner: Runner = subprocess.run) -> Path:
+    result = runner(
+        [
+            str(uv),
+            "run",
+            "--no-sync",
+            "python",
+            "-c",
+            "import sys; print(getattr(sys, '_base_executable', sys.executable))",
+        ],
+        check=True,
+        cwd=project_root,
+        capture_output=True,
+        text=True,
+    )
+    path = Path(result.stdout.strip())
+    if not path.is_file():
+        raise RuntimeError(f"PraxisのPython実行ファイルを確認できません: {path}")
+    return path
+
+
+def linux_local_subnets(
+    project_root: Path, uv: Path, *, runner: Runner = subprocess.run
+) -> list[str]:
+    probe = (
+        "import ipaddress,json; "
+        "from praxis.network import discover_ipv4_addresses; "
+        "print(json.dumps(sorted({str(ipaddress.ip_network(f'{item.address}/{item.prefix_length}', "
+        "strict=False)) for item in discover_ipv4_addresses() "
+        "if item.prefix_length is not None and item.kind != 'virtual'})))"
+    )
+    result = runner(
+        [str(uv), "run", "--no-sync", "python", "-c", probe],
+        check=True,
+        cwd=project_root,
+        capture_output=True,
+        text=True,
+    )
+    try:
+        subnets = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("ローカルネットワークを確認できませんでした。") from exc
+    if not isinstance(subnets, list) or not subnets or not all(isinstance(item, str) for item in subnets):
+        raise RuntimeError("許可対象のローカルIPv4サブネットが見つかりません。")
+    return subnets
+
+
+def _windows_is_elevated() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def configure_windows_firewall(
+    program: Path,
+    port: int,
+    *,
+    runner: Runner = subprocess.run,
+    elevated: bool | None = None,
+) -> None:
+    powershell = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
+    script = windows_firewall_script(program, port)
+    encoded_script = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    is_elevated = elevated if elevated is not None else _windows_is_elevated()
+    if is_elevated:
+        runner(
+            [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded_script],
+            check=True,
+        )
+        return
+    elevate_script = "; ".join(
+        [
+            f"$shell = {_powershell_literal(powershell)}",
+            "$process = Start-Process -FilePath $shell -Verb RunAs -Wait -PassThru "
+            f"-ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', '{encoded_script}')",
+            "exit $process.ExitCode",
+        ]
+    )
+    runner([powershell, "-NoProfile", "-NonInteractive", "-Command", elevate_script], check=True)
+
+
+def configure_linux_firewall(
+    port: int,
+    subnets: Sequence[str],
+    *,
+    runner: Runner = subprocess.run,
+) -> str:
+    firewalld = shutil.which("firewall-cmd")
+    ufw = shutil.which("ufw")
+    firewall = ""
+    if firewalld:
+        state = runner(
+            [firewalld, "--state"], capture_output=True, text=True, check=False
+        )
+        if state.returncode == 0 and state.stdout.strip() == "running":
+            firewall = "firewalld"
+    if not firewall and ufw:
+        firewall = "ufw"
+    if not firewall:
+        detail = "firewalldは停止中です。" if firewalld else ""
+        raise RuntimeError(
+            "稼働中のfirewalldまたはufwが見つかりません。"
+            f"{detail} 使用中のファイアウォールでTCPポートを手動設定してください。"
+        )
+    privilege_prefix: list[str] = []
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        sudo = shutil.which("sudo")
+        if not sudo:
+            raise RuntimeError("Linuxのファイアウォール設定にはroot権限またはsudoが必要です。")
+        privilege_prefix = [sudo]
+    for command in linux_firewall_commands(
+        firewall, port, subnets, privilege_prefix=privilege_prefix
+    ):
+        runner(command, check=True)
+    return firewall
+
+
+def configure_firewall(
+    project_root: Path,
+    uv: Path,
+    *,
+    port: int = DEFAULT_PORT,
+    system_name: str | None = None,
+    runner: Runner = subprocess.run,
+) -> str:
+    system_name = system_name or platform.system().lower()
+    if not 1 <= port <= 65535:
+        raise RuntimeError("ポート番号は1から65535の範囲で指定してください。")
+    if system_name == "windows":
+        configure_windows_firewall(praxis_python_path(project_root, uv, runner=runner), port, runner=runner)
+        return "Windows Defender Firewall"
+    if system_name == "linux":
+        subnets = linux_local_subnets(project_root, uv, runner=runner)
+        return configure_linux_firewall(port, subnets, runner=runner)
+    raise RuntimeError("ファイアウォールの自動設定はWindowsとLinuxに対応しています。")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Praxisの実行環境を準備します。uvがなければプロジェクト内へ導入します。"
@@ -110,13 +340,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="テスト・Lint用の開発依存関係も同期",
     )
+    parser.add_argument(
+        "--firewall",
+        action="store_true",
+        help="Praxisへの同一LAN内TCP通信をOSファイアウォールで永続許可",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help=f"ファイアウォールで許可するTCPポート（既定: {DEFAULT_PORT}）",
+    )
     args = parser.parse_args(argv)
     project_root = Path(__file__).resolve().parent
     try:
-        uv = setup_environment(project_root, include_dev=args.dev)
+        uv = reusable_environment_uv(project_root) if args.firewall and not args.dev else None
+        reused_environment = uv is not None
+        if uv is None:
+            uv = setup_environment(project_root, include_dev=args.dev)
+        firewall = configure_firewall(project_root, uv, port=args.port) if args.firewall else None
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"setup: {exc}\n")
-    print(f"Praxisのセットアップが完了しました（uv: {uv}）。")
+    if reused_environment:
+        print(f"稼働中のPraxis環境を再同期せず使用しました（uv: {uv}）。")
+    else:
+        print(f"Praxisのセットアップが完了しました（uv: {uv}）。")
+    if firewall:
+        print(f"ファイアウォールを設定しました（{firewall}、TCP {args.port}、ローカルネットワーク限定）。")
     return 0
 
 

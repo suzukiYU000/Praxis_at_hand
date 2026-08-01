@@ -1,10 +1,34 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 from conftest import pair_device
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from praxis.models import Permission
+
+
+def test_admin_can_request_and_receive_a_phone_haptic_test(client: TestClient, app) -> None:
+    paired = pair_device(client, app)
+    with client.websocket_connect(f"/ws/mobile?session={paired['session_token']}") as websocket:
+        assert websocket.receive_json()["type"] == "bootstrap"
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            response_future = executor.submit(client.post, "/api/admin/test-haptics")
+            request = websocket.receive_json()
+            assert request["type"] == "haptic_test"
+            websocket.send_json(
+                {
+                    "type": "haptic_test_result",
+                    "request_id": request["request_id"],
+                    "supported": True,
+                    "accepted": True,
+                    "user_activated": True,
+                }
+            )
+            response = response_future.result(timeout=5)
+    assert response.status_code == 200
+    assert response.json()["status"] == "accepted"
 
 
 def test_pointer_press_is_released_on_disconnect(client: TestClient, app) -> None:

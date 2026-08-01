@@ -7,7 +7,7 @@
   <meta http-equiv="refresh" content="1;url=/pair?t={{PAIR_TOKEN_URL}}">
   <title>Praxis — 接続を開始</title>
   <link rel="stylesheet" href="/static/base.css?v=7">
-  <link rel="stylesheet" href="/static/mobile.css?v=7">
+  <link rel="stylesheet" href="/static/mobile.css?v=14">
 </head>
 <body class="mobile-body">
   <section class="connection-screen">
@@ -15,7 +15,7 @@
       <div class="app-mark" aria-hidden="true">P</div>
       <p class="eyebrow">PRAXIS</p>
       <h1>Safariで接続を開始</h1>
-      <p>QRコードのプレビューでは接続処理を実行しません。Safariで開くと自動的に接続を開始します。</p>
+      <p>QRコードから1回限りの接続パスワードを受け取りました。Safariで開くと自動的に接続を開始します。</p>
       <form action="/pair" method="get">
         <input type="hidden" name="t" value="{{PAIR_TOKEN_HTML}}">
         <button class="primary-button" type="submit">接続を開始</button>

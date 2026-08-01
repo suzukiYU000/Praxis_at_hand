@@ -8,14 +8,16 @@ import shlex
 import shutil
 import signal
 import subprocess
+import time
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from string import Formatter
 from typing import Any
 
 import pyperclip
 
+from . import windows_audio
 from .applications import launch_application
 from .catalog import CATALOG_BY_TYPE
 from .clipboard import TkClipboard
@@ -23,6 +25,7 @@ from .config_store import ConfigStore
 from .input_backend import InputBackend
 from .local_assets import resolve_script
 from .models import ActionPreset, ActionResult
+from .platform_paths import open_path
 from .security import command_looks_privileged
 
 
@@ -69,21 +72,32 @@ def _linux_terminal_launcher(command: list[str], *, keep_open: bool) -> list[str
 
 
 class ActionRunner:
+    # Game Bar exposes encoded H.264 frames about half a second after capture.
+    # This is encoder pipeline depth, separate from the variable hotkey/start delay.
+    _GAMEBAR_ENCODER_PIPELINE_SECONDS = 0.55
+
     def __init__(
         self,
         store: ConfigStore,
         input_backend: InputBackend,
         capabilities: dict[str, dict[str, Any]],
+        *,
+        transfer_base_dir: Path | None = None,
     ) -> None:
         self.store = store
         self.input = input_backend
         self.capabilities = capabilities
+        self.transfer_base_dir = Path(transfer_base_dir or store.data_dir)
         self.system = platform.system().lower()
         self._recording_process: subprocess.Popen[str] | None = None
         self._recording_process_authoritative = False
         self._recording_assumed = False
         self._recording_preset: ActionPreset | None = None
         self._recording_variables: dict[str, Any] = {}
+        self._recording_started_at: str | None = None
+        self._recording_started_monotonic: float | None = None
+        self._recording_capture_path: Path | None = None
+        self._recording_observed = False
         self._state: dict[str, Any] = {}
         self._action_lock = asyncio.Lock()
         self._tk_clipboard: TkClipboard | None = None
@@ -200,16 +214,7 @@ class ActionRunner:
         path = Path(_render(os.path.expandvars(os.path.expanduser(raw_path)), variables))
         if not path.exists():
             raise FileNotFoundError(path)
-        if self.system == "windows":
-            os.startfile(str(path))  # type: ignore[attr-defined]
-        elif self.system == "darwin":
-            subprocess.Popen(["open", str(path)])
-        else:
-            opener = shutil.which("xdg-open") or shutil.which("gio")
-            if not opener:
-                raise RuntimeError("xdg-openまたはgioが見つかりません。")
-            args = [opener, "open", str(path)] if Path(opener).name == "gio" else [opener, str(path)]
-            subprocess.Popen(args)
+        open_path(path, system=self.system)
         return self._result(f"{path.name or path}を開きました。", request_id)
 
     def _handle_text_type(self, preset: ActionPreset, request_id: str | None, _value: float | None, variables: dict[str, Any]) -> ActionResult:
@@ -221,7 +226,7 @@ class ActionRunner:
         return self._result("定型文を入力しました。", request_id)
 
     def _handle_screenshot_take(self, preset: ActionPreset, request_id: str | None, _value: float | None, _variables: dict[str, Any]) -> ActionResult:
-        directory = self._transfer_dir()
+        directory = self._output_dir(str(preset.config.get("save_directory", "share")))
         prefix = self._safe_filename(str(preset.config.get("filename_prefix", "screenshot")))
         path = directory / f"{prefix}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
         self._take_screenshot(path)
@@ -238,22 +243,47 @@ class ActionRunner:
             and self._recording_process.poll() is not None
         ):
             self._recording_process = None
-            self._recording_assumed = False
-
-        if self._recording_assumed:
-            self._stop_recording(preset, variables)
+            self._recording_process_authoritative = False
             self._recording_assumed = False
             self._recording_preset = None
             self._recording_variables = {}
-            self._state["recording"] = False
-            return self._result("録画停止を実行しました。", request_id, state={"recording": False}, quality="best_effort")
+            self._clear_recording_timing()
+            self._state.update(self._recording_state(False))
+
+        if self._recording_assumed:
+            active_preset = self._recording_preset or preset
+            active_variables = (
+                dict(self._recording_variables) if self._recording_preset else variables
+            )
+            was_authoritative = self._recording_process_authoritative or self._recording_observed
+            self._stop_recording(active_preset, active_variables)
+            self._recording_assumed = False
+            self._recording_preset = None
+            self._recording_variables = {}
+            self._clear_recording_timing()
+            stopped_state = self._recording_state(False)
+            self._state.update(stopped_state)
+            return self._result(
+                "録画を停止しました。",
+                request_id,
+                state=stopped_state,
+                quality="observed" if was_authoritative else "best_effort",
+            )
 
         self._start_recording(preset, variables)
+        if self._recording_started_monotonic is None:
+            self._mark_recording_started()
         self._recording_assumed = True
         self._recording_preset = preset.model_copy(deep=True)
         self._recording_variables = dict(variables)
-        self._state["recording"] = True
-        return self._result("録画開始を実行しました。", request_id, state={"recording": True}, quality="best_effort")
+        started_state = self._recording_state(True)
+        self._state.update(started_state)
+        return self._result(
+            "録画を開始しました。",
+            request_id,
+            state=started_state,
+            quality="observed" if self._recording_process_authoritative or self._recording_observed else "best_effort",
+        )
 
     def _handle_audio_volume_delta(self, preset: ActionPreset, request_id: str | None, _value: float | None, _variables: dict[str, Any]) -> ActionResult:
         delta = max(-100.0, min(100.0, float(preset.config.get("delta", 0))))
@@ -420,6 +450,33 @@ class ActionRunner:
         if not capability.get("supported"):
             raise RuntimeError(capability.get("reason") or "PCのクリップボードを利用できません。")
 
+    def _mark_recording_started(self, *, elapsed_seconds: float = 0.0) -> None:
+        elapsed = max(0.0, float(elapsed_seconds))
+        self._recording_started_at = (
+            datetime.now(timezone.utc) - timedelta(seconds=elapsed)
+        ).isoformat()
+        self._recording_started_monotonic = time.monotonic() - elapsed
+
+    def _clear_recording_timing(self) -> None:
+        self._recording_started_at = None
+        self._recording_started_monotonic = None
+        self._recording_capture_path = None
+        self._recording_observed = False
+
+    def _recording_state(self, recording: bool) -> dict[str, Any]:
+        if not recording or self._recording_started_monotonic is None:
+            return {
+                "recording": False,
+                "recording_started_at": None,
+                "recording_elapsed_ms": 0,
+            }
+        elapsed_ms = max(0, round((time.monotonic() - self._recording_started_monotonic) * 1000))
+        return {
+            "recording": True,
+            "recording_started_at": self._recording_started_at,
+            "recording_elapsed_ms": elapsed_ms,
+        }
+
     def state_snapshot(self) -> dict[str, Any]:
         snapshot = dict(self._state)
         volume = self._query_volume()
@@ -431,8 +488,13 @@ class ActionRunner:
             and self._recording_process.poll() is not None
         ):
             self._recording_process = None
+            self._recording_process_authoritative = False
             self._recording_assumed = False
-        snapshot["recording"] = self._recording_assumed
+            self._recording_preset = None
+            self._recording_variables = {}
+            self._clear_recording_timing()
+            self._state.update(self._recording_state(False))
+        snapshot.update(self._recording_state(self._recording_assumed))
         return snapshot
 
     def stop(self) -> None:
@@ -459,6 +521,7 @@ class ActionRunner:
             self._recording_assumed = False
             self._recording_preset = None
             self._recording_variables = {}
+            self._clear_recording_timing()
             if self._tk_clipboard is not None:
                 self._tk_clipboard.stop()
                 self._tk_clipboard = None
@@ -468,9 +531,12 @@ class ActionRunner:
         return bool(config.server.allow_privileged_scripts and preset.privileged)
 
     def _transfer_dir(self) -> Path:
-        configured = Path(os.path.expandvars(os.path.expanduser(self.store.config.server.transfer_directory)))
+        return self._output_dir(self.store.config.server.transfer_directory)
+
+    def _output_dir(self, configured_value: str) -> Path:
+        configured = Path(os.path.expandvars(os.path.expanduser(configured_value.strip() or "share")))
         if not configured.is_absolute():
-            configured = self.store.data_dir / configured
+            configured = self.transfer_base_dir / configured
         configured.mkdir(parents=True, exist_ok=True)
         return configured
 
@@ -503,6 +569,9 @@ class ActionRunner:
         raise RuntimeError("スクリーンショット取得手段がありません。")
 
     def _start_recording(self, preset: ActionPreset, variables: dict[str, Any]) -> None:
+        self._recording_process = None
+        self._recording_process_authoritative = False
+        self._clear_recording_timing()
         start_command = str(preset.config.get("start_command", "")).strip()
         if start_command:
             args = preset.config.get("start_arguments", [])
@@ -517,6 +586,7 @@ class ActionRunner:
             else:
                 self._recording_process = subprocess.Popen([rendered_command, *rendered_args], text=True, start_new_session=True)
             self._recording_process_authoritative = not bool(str(preset.config.get("stop_command", "")).strip())
+            self._mark_recording_started()
             return
         if self.system == "linux" and shutil.which("simplescreenrecorder"):
             self._recording_process = subprocess.Popen(
@@ -525,9 +595,19 @@ class ActionRunner:
                 start_new_session=True,
             )
             self._recording_process_authoritative = True
+            self._mark_recording_started()
             return
         if self.system == "windows":
+            before = self._windows_capture_snapshot()
             self.input.hotkey("win", "alt", "r")
+            confirmation = self._wait_for_windows_capture_start(before)
+            if confirmation is None:
+                raise RuntimeError(
+                    "Windowsの録画開始をキャプチャファイルから確認できませんでした。"
+                )
+            self._recording_capture_path, recorded_seconds = confirmation
+            self._recording_observed = True
+            self._mark_recording_started(elapsed_seconds=recorded_seconds)
             self._recording_process_authoritative = False
             return
         raise RuntimeError("録画開始コマンドをPC側で設定してください。")
@@ -555,12 +635,142 @@ class ActionRunner:
             self._recording_process = None
         elif self.system == "windows":
             self.input.hotkey("win", "alt", "r")
+            self._wait_for_windows_capture_stop(self._recording_capture_path)
         else:
             raise RuntimeError("録画停止コマンドをPC側で設定してください。")
         self._recording_process_authoritative = False
 
+    def _windows_capture_directory(self) -> Path:
+        videos = Path.home() / "Videos"
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+            ) as key:
+                value, _kind = winreg.QueryValueEx(key, "My Video")
+            videos = Path(os.path.expandvars(str(value)))
+        except (ImportError, OSError):
+            pass
+        return videos / "Captures"
+
+    def _windows_capture_snapshot(self) -> dict[Path, tuple[int, int]]:
+        directory = self._windows_capture_directory()
+        if not directory.is_dir():
+            return {}
+        snapshot: dict[Path, tuple[int, int]] = {}
+        for path in directory.glob("*.mp4"):
+            try:
+                stat = path.stat()
+                snapshot[path] = (stat.st_size, stat.st_ctime_ns)
+            except OSError:
+                continue
+        return snapshot
+
+    @staticmethod
+    def _gamebar_h264_frame_count(path: Path) -> int:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return 0
+        return data.count(b"\x00\x00\x00\x02\x09\x10") + data.count(
+            b"\x00\x00\x00\x02\x09\x30"
+        )
+
+    def _wait_for_windows_capture_start(
+        self,
+        before: dict[Path, tuple[int, int]],
+        *,
+        timeout_seconds: float = 12.0,
+    ) -> tuple[Path, float] | None:
+        wait_started = time.monotonic()
+        deadline = wait_started + timeout_seconds
+        candidate: Path | None = None
+        last_scanned_path: Path | None = None
+        last_scanned_size = -1
+        previous_frame_count = 0
+        start_delay_estimates: list[float] = []
+        while time.monotonic() < deadline:
+            snapshot = self._windows_capture_snapshot()
+            changed = [
+                path
+                for path, details in snapshot.items()
+                if path not in before or details != before[path]
+            ]
+            if changed:
+                candidate = max(changed, key=lambda path: snapshot[path][1])
+                if candidate != last_scanned_path:
+                    last_scanned_path = candidate
+                    last_scanned_size = -1
+                current_size = snapshot[candidate][0]
+                if current_size == last_scanned_size:
+                    time.sleep(0.05)
+                    continue
+                last_scanned_size = current_size
+                frame_count = self._gamebar_h264_frame_count(candidate)
+                if frame_count > previous_frame_count:
+                    # Game BarのH.264には1フレームごとにアクセス単位区切りが入る。
+                    # 最初の書き込みは内部バッファの一部だけなので、フレーム数から
+                    # 逆算した開始時刻が安定するまで待ってから確定する。
+                    observed_after = time.monotonic() - wait_started
+                    recorded_seconds = (
+                        frame_count / 30.0 + self._GAMEBAR_ENCODER_PIPELINE_SECONDS
+                    )
+                    start_delay_estimates.append(observed_after - recorded_seconds)
+                    previous_frame_count = frame_count
+                    recent = start_delay_estimates[-4:]
+                    if (
+                        frame_count >= 30
+                        and len(recent) == 4
+                        and max(recent) - min(recent) <= 0.25
+                    ):
+                        return candidate, recorded_seconds
+            time.sleep(0.05)
+        if candidate is not None and previous_frame_count > 0:
+            return (
+                candidate,
+                previous_frame_count / 30.0
+                + self._GAMEBAR_ENCODER_PIPELINE_SECONDS,
+            )
+        if candidate is not None:
+            # HEVC/HDRでは上のH.264マーカーがないが、増加中の新規ファイルは
+            # 録画開始を直接確認できた状態として扱う。
+            return candidate, 0.0
+        return None
+
+    @staticmethod
+    def _wait_for_windows_capture_stop(
+        path: Path | None,
+        *,
+        timeout_seconds: float = 5.0,
+    ) -> bool:
+        if path is None:
+            return False
+        deadline = time.monotonic() + timeout_seconds
+        previous: tuple[int, int] | None = None
+        stable_samples = 0
+        while time.monotonic() < deadline:
+            try:
+                stat = path.stat()
+                current = (stat.st_size, stat.st_mtime_ns)
+            except OSError:
+                current = None
+            if current is not None and current == previous:
+                stable_samples += 1
+                if stable_samples >= 5:
+                    return True
+            else:
+                previous = current
+                stable_samples = 0
+            time.sleep(0.1)
+        return False
+
     def _volume_delta(self, delta: float) -> None:
         amount = max(1, round(abs(delta)))
+        if self.system == "windows":
+            windows_audio.change_master_volume(delta)
+            return
         if self.system == "darwin":
             script = f"set volume output volume ((output volume of (get volume settings)) + ({delta}))"
             subprocess.run(["osascript", "-e", script], check=True)
@@ -593,6 +803,9 @@ class ActionRunner:
 
     def _volume_set(self, value: float) -> None:
         value = max(0, min(100, round(value)))
+        if self.system == "windows":
+            windows_audio.set_master_volume(value)
+            return
         if self.system == "darwin":
             subprocess.run(["osascript", "-e", f"set volume output volume {value}"], check=True)
             if value > 0:
@@ -621,6 +834,9 @@ class ActionRunner:
             self.input.hotkey("media_volume_up")
 
     def _mute_toggle(self) -> None:
+        if self.system == "windows":
+            windows_audio.toggle_master_mute()
+            return
         if self.system == "darwin":
             script = "set volume output muted not (output muted of (get volume settings))"
             subprocess.run(["osascript", "-e", script], check=True)
@@ -638,6 +854,9 @@ class ActionRunner:
         self.input.hotkey("media_volume_mute")
 
     def _set_muted(self, muted: bool) -> None:
+        if self.system == "windows":
+            windows_audio.set_master_mute(muted)
+            return
         enabled = "1" if muted else "0"
         if self.system == "darwin":
             value = "true" if muted else "false"
@@ -659,6 +878,8 @@ class ActionRunner:
 
     def _query_volume(self) -> dict[str, Any]:
         try:
+            if self.system == "windows":
+                return windows_audio.get_master_state()
             if self.system == "darwin" and shutil.which("osascript"):
                 output = subprocess.check_output(
                     ["osascript", "-e", "get volume settings"], text=True, timeout=2

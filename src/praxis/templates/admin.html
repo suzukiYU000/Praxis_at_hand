@@ -4,9 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f5f5f7">
+  <meta name="praxis-admin-token" content="{{ADMIN_TOKEN}}">
   <title>Praxis — PC設定</title>
   <link rel="stylesheet" href="/static/base.css?v=6">
-  <link rel="stylesheet" href="/static/admin.css?v=8">
+  <link rel="stylesheet" href="/static/admin.css?v=12">
 </head>
 <body class="admin-body">
   <header class="admin-header">
@@ -37,13 +38,13 @@
           <div>
             <p class="eyebrow">1対1・完全ローカル</p>
             <h2>スマートフォンを接続</h2>
-            <p>QRコードは初回登録にだけ使います。以後は同じブラウザが端末情報を記憶します。</p>
+            <p>QRコードには1回限りの接続パスワードが入ります。通常URLを入力しただけでは接続できません。</p>
           </div>
           <span id="activeBadge" class="status-badge">未接続</span>
         </div>
         <div class="connection-grid">
           <article class="panel qr-panel">
-            <div id="qrPlaceholder" class="qr-placeholder">QRコードを生成してください</div>
+            <div id="qrPlaceholder" class="qr-placeholder">QRコードを準備しています…</div>
             <img id="qrImage" class="qr-image" alt="ペアリング用QRコード" hidden>
             <p id="pairUrl" class="monospace wrap"></p>
             <label class="field-label" for="addressSelect">接続経路</label>
@@ -53,9 +54,8 @@
               <button id="refreshNetworksButton" class="text-button compact" type="button">再検出</button>
             </div>
             <div id="networkRouteList" class="network-route-list" aria-live="polite"></div>
-            <button id="generateQrButton" class="primary-button" type="button">新しいQRコードを生成</button>
             <p id="qrExpiry" class="fine-print"></p>
-            <p class="fine-print">iPhoneではQRを読み取ったあと、Safariでページを開き「接続を開始」を押します。</p>
+            <p class="fine-print">iPhoneではQRを読み取ったあと、Safariでページを開き「接続を開始」を押します。パスワードは使用時または期限切れで無効になります。</p>
           </article>
           <article class="panel">
             <h3>接続状態</h3>
@@ -68,6 +68,10 @@
               <div><dt>実際の接続経路</dt><dd id="activeRoute">未接続</dd></div>
               <div><dt>スマートフォン</dt><dd id="activeClient">未接続</dd></div>
             </dl>
+            <div class="device-test-actions">
+              <button id="hapticTestButton" class="secondary-button" type="button" disabled>スマホの振動をテスト</button>
+              <p class="fine-print">接続中のスマートフォンへ振動テストを送ります。</p>
+            </div>
             <button id="disconnectButton" class="secondary-button destructive" type="button" disabled>現在の端末を切断</button>
             <div class="notice">
               <strong>Wi‑Fi／Ethernet／USB／VPN</strong>
@@ -105,9 +109,14 @@
         <article class="panel form-grid">
           <label><span>表示名</span><input id="displayNameInput" class="field-control" type="text"></label>
           <label><span>安定接続用ホスト名</span><div class="input-suffix"><input id="localHostnameInput" class="field-control" type="text" pattern="[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"><span>.local</span></div><small>変更は再起動後に反映します。Android等で解決できない場合はIPアドレスを選びます。</small></label>
-          <label><span>受信ファイル保存先</span><input id="transferDirInput" class="field-control" type="text"></label>
+          <div class="share-folder-field">
+            <label><span>受信ファイル保存先</span><input id="transferDirInput" class="field-control" type="text"><small>相対パスはPraxisプロジェクトを基準にします。既定は share です。</small></label>
+            <div class="share-folder-actions">
+              <button id="openShareFolderButton" class="secondary-button" type="button">Shareフォルダを開く</button>
+              <small class="fine-print">現在の保存先: <code id="resolvedTransferDir" class="wrap">—</code></small>
+            </div>
+          </div>
           <label><span>1ファイルの上限（MB）</span><input id="maxUploadInput" class="field-control" type="number" min="1" max="2048"></label>
-          <label><span>QR有効時間（秒）</span><input id="pairTtlInput" class="field-control" type="number" min="30" max="3600"></label>
           <label class="switch-row"><span><strong>未対応部品をスマホで隠す</strong><small>無効操作を減らします。</small></span><input id="hideUnsupportedInput" type="checkbox" role="switch"></label>
           <label class="switch-row warning"><span><strong>管理者権限コマンドを許可</strong><small>個別プリセット側の許可も必要です。通常はオフにします。</small></span><input id="allowPrivilegedInput" type="checkbox" role="switch"></label>
         </article>
@@ -158,6 +167,6 @@
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="/static/admin.js?v=10"></script>
+  <script type="module" src="/static/admin.js?v=15"></script>
 </body>
 </html>

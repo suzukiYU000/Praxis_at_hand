@@ -8,6 +8,8 @@ from typing import Any
 
 import pyperclip
 
+from .platform_paths import path_open_support
+
 
 @dataclass(frozen=True)
 class Capability:
@@ -107,7 +109,7 @@ def detect_capabilities(mock_input: bool = False) -> dict[str, dict[str, Any]]:
         lock = pointer_supported or bool(_command_any("pmset"))
     elif system == "windows":
         screenshot = True
-        audio = pointer_supported
+        audio = True
         media = pointer_supported
         windows = True
         recording = pointer_supported
@@ -124,7 +126,7 @@ def detect_capabilities(mock_input: bool = False) -> dict[str, dict[str, Any]]:
         "app_launch": Capability(True),
         "app_rotation": Capability(pointer_supported, pointer_reason, "best_effort"),
         "url_open": Capability(True),
-        "path_open": Capability(True),
+        "path_open": Capability(**path_open_support(system=system)),
         "keyboard_input": Capability(pointer_supported, pointer_reason),
         "pointer_input": Capability(pointer_supported, pointer_reason),
         "screenshot": Capability(screenshot, "利用可能な画面取得手段が見つかりません。" if not screenshot else ""),
@@ -137,7 +139,11 @@ def detect_capabilities(mock_input: bool = False) -> dict[str, dict[str, Any]]:
             ) if not recording else "",
             "best_effort",
         ),
-        "audio_control": Capability(audio, "音量制御コマンドまたは入力バックエンドが見つかりません。" if not audio else "", "best_effort"),
+        "audio_control": Capability(
+            audio,
+            "音量制御コマンドまたは入力バックエンドが見つかりません。" if not audio else "",
+            "observed" if system == "windows" else "best_effort",
+        ),
         "media_control": Capability(media, "メディア制御手段が見つかりません。" if not media else "", "best_effort"),
         "window_management": Capability(
             windows,

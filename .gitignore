@@ -14,3 +14,5 @@ local_assets/icons/*
 !local_assets/icons/.gitkeep
 local_assets/scripts/*
 !local_assets/scripts/.gitkeep
+share/*
+!share/.gitkeep

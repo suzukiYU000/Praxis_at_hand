@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from pathlib import Path
 
 
@@ -84,3 +85,127 @@ def test_setup_migrates_legacy_project_uv_directory(tmp_path) -> None:
 
     assert not legacy.exists()
     assert (tmp_path / setup.BOOTSTRAP_DIRECTORY / "marker").is_file()
+
+
+def test_firewall_setup_reuses_running_environment_without_sync(tmp_path, monkeypatch) -> None:
+    setup = load_setup_module()
+    project, uv = create_project(tmp_path, setup)
+    monkeypatch.setattr(setup.shutil, "which", lambda _command: str(uv))
+    calls = []
+
+    def fake_runner(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    result = setup.reusable_environment_uv(project, runner=fake_runner)
+
+    assert result == uv
+    assert calls == [
+        (
+            [str(uv), "run", "--no-sync", "python", "-c", "import praxis"],
+            {
+                "check": False,
+                "cwd": project,
+                "capture_output": True,
+                "text": True,
+            },
+        )
+    ]
+
+
+def test_firewall_setup_syncs_when_existing_environment_is_unusable(tmp_path, monkeypatch) -> None:
+    setup = load_setup_module()
+    project, uv = create_project(tmp_path, setup)
+    monkeypatch.setattr(setup.shutil, "which", lambda _command: str(uv))
+
+    result = setup.reusable_environment_uv(
+        project,
+        runner=lambda command, **kwargs: subprocess.CompletedProcess(command, 1),
+    )
+
+    assert result is None
+
+
+def test_windows_firewall_rule_is_limited_to_program_port_and_local_subnet(tmp_path) -> None:
+    setup = load_setup_module()
+    program = tmp_path / "python.exe"
+
+    script = setup.windows_firewall_script(program, 8765)
+
+    assert "New-NetFirewallRule" in script
+    assert "-LocalPort 8765" in script
+    assert "-RemoteAddress LocalSubnet" in script
+    assert f"-Program '{program}'" in script
+    assert "-Profile Any" in script
+
+
+def test_windows_firewall_configuration_uses_uac_when_not_elevated(tmp_path, monkeypatch) -> None:
+    setup = load_setup_module()
+    calls = []
+    monkeypatch.setattr(setup.shutil, "which", lambda command: f"C:/Windows/{command}")
+
+    setup.configure_windows_firewall(
+        tmp_path / "python.exe",
+        8765,
+        elevated=False,
+        runner=lambda command, **kwargs: calls.append((command, kwargs)),
+    )
+
+    command, kwargs = calls[0]
+    assert "-Verb RunAs" in command[-1]
+    assert "-EncodedCommand" in command[-1]
+    assert kwargs == {"check": True}
+
+
+def test_ufw_rules_are_limited_to_detected_local_subnets() -> None:
+    setup = load_setup_module()
+
+    commands = setup.linux_firewall_commands(
+        "ufw", 8765, ["192.168.3.0/24", "10.0.0.0/24"], privilege_prefix=["sudo"]
+    )
+
+    assert commands == [
+        [
+            "sudo",
+            "ufw",
+            "allow",
+            "from",
+            "192.168.3.0/24",
+            "to",
+            "any",
+            "port",
+            "8765",
+            "proto",
+            "tcp",
+            "comment",
+            "Praxis",
+        ],
+        [
+            "sudo",
+            "ufw",
+            "allow",
+            "from",
+            "10.0.0.0/24",
+            "to",
+            "any",
+            "port",
+            "8765",
+            "proto",
+            "tcp",
+            "comment",
+            "Praxis",
+        ],
+    ]
+
+
+def test_firewalld_rules_are_permanent_and_reloaded() -> None:
+    setup = load_setup_module()
+
+    commands = setup.linux_firewall_commands(
+        "firewalld", 8765, ["192.168.3.0/24"], privilege_prefix=["sudo"]
+    )
+
+    assert commands[0][:3] == ["sudo", "firewall-cmd", "--permanent"]
+    assert 'source address="192.168.3.0/24"' in commands[0][-1]
+    assert 'port port="8765"' in commands[0][-1]
+    assert commands[-1] == ["sudo", "firewall-cmd", "--reload"]

@@ -6,7 +6,7 @@ from .models import ActionPreset, AppConfig, Component, Profile, ServerSettings,
 def build_default_config() -> AppConfig:
     presets = [
         ActionPreset(id="action_rotate_next", name="次のアプリ", action_type="app.rotate", config={"direction": "next"}),
-        ActionPreset(id="action_screenshot", name="スクリーンショット", action_type="screenshot.take", config={"filename_prefix": "screenshot"}),
+        ActionPreset(id="action_screenshot", name="スクリーンショット", action_type="screenshot.take", config={"filename_prefix": "screenshot", "save_directory": "share"}),
         ActionPreset(id="action_media", name="再生／一時停止", action_type="media.play_pause"),
         ActionPreset(id="action_mute", name="ミュート", action_type="audio.mute_toggle"),
         ActionPreset(id="action_volume_down", name="音量 −5%", action_type="audio.volume_delta", config={"delta": -5}),

@@ -13,6 +13,7 @@ from praxis.app import create_app
 def app(tmp_path: Path):
     return create_app(
         data_dir=tmp_path / "data",
+        project_dir=tmp_path / "project",
         advertise_host="127.0.0.1",
         port=8765,
         mock_input=True,
@@ -24,6 +25,9 @@ def app(tmp_path: Path):
 @pytest.fixture
 def client(app):
     with TestClient(app) as test_client:
+        test_client.headers.update(
+            {"X-Praxis-Admin-Token": app.state.runtime.admin_token}
+        )
         yield test_client
 
 

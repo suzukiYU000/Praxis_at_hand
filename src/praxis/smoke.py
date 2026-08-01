@@ -12,17 +12,25 @@ from urllib.request import Request, urlopen
 import uvicorn
 import websockets
 
-from .app import create_app
+from .app import ADMIN_TOKEN_HEADER, create_app
 from .input_backend import MockInputBackend
 
 
-def _http_json(url: str, *, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+def _http_json(
+    url: str,
+    *,
+    payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     request = Request(
         url,
         data=data,
         method="POST" if payload is not None else "GET",
-        headers={"Content-Type": "application/json"} if payload is not None else {},
+        headers={
+            **({"Content-Type": "application/json"} if payload is not None else {}),
+            **(headers or {}),
+        },
     )
     with urlopen(request, timeout=10) as response:
         return json.loads(response.read().decode("utf-8"))
@@ -123,7 +131,11 @@ async def simulate_mobile_signals() -> dict[str, Any]:
                 if action_result.get("result", {}).get("status") != "ok":
                     raise AssertionError(f"アクションが成功しませんでした: {action_result!r}")
 
-                state = await asyncio.to_thread(_http_json, f"{base_url}/api/admin/state")
+                state = await asyncio.to_thread(
+                    _http_json,
+                    f"{base_url}/api/admin/state",
+                    headers={ADMIN_TOKEN_HEADER: runtime.admin_token},
+                )
                 active_connection = state["server"]["active_connection"]
                 if not active_connection:
                     raise AssertionError("管理画面の接続状態に擬似スマホが反映されませんでした。")

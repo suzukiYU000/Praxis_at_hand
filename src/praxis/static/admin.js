@@ -6,10 +6,15 @@ const state = {
   editingComponent: null,
   simpleCallback: null,
   pollTimer: null,
+  qrRefreshTimer: null,
+  qrExpiresAt: 0,
+  qrGenerating: false,
+  qrRefreshPending: false,
 };
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
+const adminToken = document.querySelector('meta[name="praxis-admin-token"]')?.content || "";
 
 const permissionLabels = {
   "action.execute": "登録済みアクションを実行",
@@ -31,6 +36,40 @@ const componentLabels = {
   joystick: "ジョイスティック",
   sensor: "端末センサー",
   feedback: "フィードバック",
+};
+
+const componentParameterHelp = {
+  action_preset_id: "この部品を操作したときに実行する、PC側の登録済みアクションを選びます。",
+  "button.interaction": "タップは短く押して実行、トグルは状態を切り替える操作、長押しは指定時間押し続けたときだけ実行します。",
+  "button.hold_ms": "長押し操作が成立するまでの時間です。短いほど素早く、長いほど誤操作しにくくなります。",
+  "slider.min": "スライダーが送信できる最小値です。音量では通常0を指定します。",
+  "slider.max": "スライダーが送信できる最大値です。音量では通常100を指定します。",
+  "slider.step": "スライダーを1段動かしたときに変化する値です。",
+  "slider.value": "PCの状態をまだ取得できていないときに最初に表示する値です。",
+  "dial.min": "ダイヤルが送信できる最小値です。音量では通常0を指定します。",
+  "dial.max": "ダイヤルが送信できる最大値です。音量では通常100を指定します。",
+  "dial.step": "ダイヤル操作1段あたりの値の変化量です。",
+  "dial.value": "PCの状態をまだ取得できていないときに最初に表示する値です。",
+  haptic_frequency_hz: "連続操作中に1秒あたり何回まで振動させるかを制限します。0にすると振動しません。",
+  haptic_step: "値がここで指定した幅だけ変化したときに振動します。大きくすると振動回数が減ります。",
+  "touchpad.sensitivity": "指の移動量に対するマウスポインターの基本移動倍率です。",
+  "touchpad.acceleration": "指を速く動かしたときに追加する加速の強さです。0に近いほど一定速度になります。",
+  "touchpad.scroll_sensitivity": "2本指スクロールの移動倍率です。",
+  "touchpad.hold_to_drag_ms": "1本指を動かさずに押し続け、ドラッグ状態へ切り替わるまでの時間です。",
+  "touchpad.interpolation_ms": "通信の合間を小さな移動に分けて補い、ポインターを滑らかにする時間です。大きすぎると遅延感が増えます。",
+  "touchpad.inertia_delay_ms": "入力が途切れたと判断するまで待つ時間です。短いほど早く補間へ移りますが、細かな停止にも反応します。",
+  "touchpad.inertia_ms": "一時的に通信が途切れたとき、直前の速度から移動を補う最大時間です。0で無効になります。",
+  "touchpad.rotation_degrees": "スマートフォンの持ち方に合わせて、指の移動方向とPCポインターの方向を回転します。",
+  "touchpad.tap_to_click": "1本指の短いタップをPCの左クリックとして送信します。",
+  "touchpad.two_finger_tap_right_click": "2本指の短いタップをPCの右クリックとして送信します。",
+  "joystick.output": "ジョイスティック値で直接ポインターを動かすか、値を登録済みスクリプトへ送るかを選びます。",
+  "joystick.deadzone": "中央付近で入力を0として扱う範囲です。大きくすると指を離した際の微小な揺れを抑えます。",
+  "joystick.rate_hz": "ジョイスティックの値を1秒あたり何回PCへ送るかを指定します。",
+  "joystick.spring_return": "指を離したときに表示と送信値を自動で中央へ戻します。",
+  "joystick.pointer_speed": "ジョイスティックを最大まで倒したときのポインター移動速度です。",
+  "joystick.pointer_curve": "中央付近を細かく、外側を速くする加速カーブです。1で直線的に変化します。",
+  "sensor.rate_hz": "端末の傾きなどのセンサー値を1秒あたり何回PCへ送るかを指定します。",
+  "feedback.max_items": "スマートフォンのフィードバック欄に残す直近の操作結果件数です。",
 };
 
 const networkKindLabels = {
@@ -72,6 +111,7 @@ function uid(prefix) {
 
 async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});
+  headers.set("X-Praxis-Admin-Token", adminToken);
   if (options.body && !(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
   const response = await fetch(path, { ...options, headers });
   if (!response.ok) {
@@ -95,8 +135,10 @@ async function load({ quiet = false } = {}) {
       state.payload.network_addresses = payload.network_addresses;
     }
     render();
+    return true;
   } catch (error) {
     if (!quiet) toast(error.message, true);
+    return false;
   }
 }
 
@@ -156,6 +198,10 @@ function renderConnection() {
   $("#activeBadge").textContent = active ? "接続中" : "未接続";
   $("#activeBadge").classList.toggle("connected", Boolean(active));
   $("#disconnectButton").disabled = !active;
+  $("#hapticTestButton").disabled = !active;
+  if (state.qrExpiresAt && !server.pairing_token_expires_at && !state.qrGenerating) {
+    queueMicrotask(() => generateQr({ quiet: true }));
+  }
   const connection = server.active_connection;
   if (connection) {
     const routeKind = networkKindLabels[connection.kind] || connection.kind || "Network";
@@ -216,20 +262,61 @@ function renderNetworkRoutes() {
     button.addEventListener("click", () => {
       $("#addressSelect").value = item.address;
       renderNetworkRoutes();
+      generateQr({ quiet: true });
     });
     container.append(button);
   }
 }
 
-async function generateQr() {
+function scheduleQrRefresh(expiresAt, retryDelay = null) {
+  clearTimeout(state.qrRefreshTimer);
+  const expiry = Date.parse(expiresAt || "");
+  state.qrExpiresAt = Number.isFinite(expiry) ? expiry : 0;
+  const delay = retryDelay ?? Math.max(1000, state.qrExpiresAt - Date.now());
+  state.qrRefreshTimer = setTimeout(async () => {
+    state.qrRefreshTimer = null;
+    const refreshed = await load({ quiet: true });
+    if (!refreshed) {
+      scheduleQrRefresh(null, 10000);
+      return;
+    }
+    const serverExpiry = Date.parse(state.payload.server.pairing_token_expires_at || "");
+    if (Number.isFinite(serverExpiry) && serverExpiry > Date.now()) {
+      scheduleQrRefresh(state.payload.server.pairing_token_expires_at);
+    } else if (!state.qrGenerating) {
+      generateQr({ quiet: true });
+    }
+  }, delay);
+}
+
+async function generateQr({ quiet = false } = {}) {
+  if (!state.payload) return;
+  if (state.qrGenerating) {
+    state.qrRefreshPending = true;
+    return;
+  }
+  state.qrGenerating = true;
+  if ($("#qrImage").hidden) $("#qrPlaceholder").textContent = "QRコードを準備しています…";
   try {
     const payload = await api("/api/admin/pairing", { method: "POST", body: JSON.stringify({ advertise_host: $("#addressSelect").value || null }) });
     $("#qrImage").src = payload.qr_data_url;
     $("#qrImage").hidden = false;
     $("#qrPlaceholder").hidden = true;
     $("#pairUrl").textContent = payload.url;
-    $("#qrExpiry").textContent = `有効期限: ${new Date(payload.expires_at).toLocaleString()}`;
-  } catch (error) { toast(error.message, true); }
+    $("#qrExpiry").textContent = `次回更新: ${new Date(payload.expires_at).toLocaleString()}（直前のQRも更新後10分間有効）`;
+    scheduleQrRefresh(payload.expires_at);
+  } catch (error) {
+    if ($("#qrImage").hidden) $("#qrPlaceholder").textContent = "QRコードを準備できませんでした";
+    $("#qrExpiry").textContent = "10秒後に自動で再試行します。";
+    scheduleQrRefresh(null, 10000);
+    if (!quiet) toast(error.message, true);
+  } finally {
+    state.qrGenerating = false;
+    if (state.qrRefreshPending) {
+      state.qrRefreshPending = false;
+      queueMicrotask(() => generateQr({ quiet: true }));
+    }
+  }
 }
 
 function renderDevices() {
@@ -481,8 +568,11 @@ function renderSettings() {
   setValueUnlessFocused("#displayNameInput", settings.display_name);
   setValueUnlessFocused("#localHostnameInput", settings.local_hostname);
   setValueUnlessFocused("#transferDirInput", settings.transfer_directory);
+  $("#resolvedTransferDir").textContent = state.payload.server.transfer_directory;
+  const pathSupport = state.payload.capabilities.path_open;
+  $("#openShareFolderButton").disabled = !pathSupport?.supported;
+  $("#openShareFolderButton").title = pathSupport?.reason || "";
   setValueUnlessFocused("#maxUploadInput", settings.max_upload_mb);
-  setValueUnlessFocused("#pairTtlInput", settings.pair_token_ttl_seconds);
   $("#hideUnsupportedInput").checked = settings.hide_unsupported_mobile_components;
   $("#allowPrivilegedInput").checked = settings.allow_privileged_scripts;
 }
@@ -524,7 +614,14 @@ function fieldControl(field, value) {
   const label = document.createElement("label");
   label.dataset.key = field.key;
   label.dataset.kind = field.kind;
-  const span = document.createElement("span"); span.textContent = field.label; label.append(span);
+  const heading = document.createElement("span");
+  heading.className = "field-label-row";
+  const title = document.createElement("span");
+  title.className = "field-label-text";
+  title.textContent = field.label;
+  heading.append(title);
+  if (field.help) heading.append(parameterHelp(field.help));
+  label.append(heading);
   let control;
   if (field.kind === "action") {
     return actionPresetPicker(label, field, value);
@@ -548,7 +645,7 @@ function fieldControl(field, value) {
     control.value = value ?? "";
   } else if (field.kind === "boolean") {
     label.className = "switch-row";
-    span.innerHTML = `<strong>${escapeHtml(field.label)}</strong>`;
+    title.innerHTML = `<strong>${escapeHtml(field.label)}</strong>`;
     control = document.createElement("input"); control.type = "checkbox"; control.setAttribute("role", "switch"); control.checked = Boolean(value);
   } else if (field.kind === "textarea" || field.kind === "lines") {
     control = document.createElement("textarea"); control.value = field.kind === "lines" && Array.isArray(value) ? value.join("\n") : (value ?? "");
@@ -561,6 +658,41 @@ function fieldControl(field, value) {
   if (field.required) control.required = true;
   label.append(control);
   return label;
+}
+
+function parameterHelp(message) {
+  const wrapper = document.createElement("span");
+  wrapper.className = "parameter-help";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "parameter-help-button";
+  button.textContent = "?";
+  button.setAttribute("aria-label", "このパラメータの説明");
+  button.setAttribute("aria-expanded", "false");
+  const bubble = document.createElement("span");
+  bubble.className = "parameter-help-bubble";
+  bubble.id = uid("parameter_help");
+  bubble.setAttribute("role", "tooltip");
+  bubble.textContent = message;
+  bubble.hidden = true;
+  button.setAttribute("aria-controls", bubble.id);
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const willOpen = bubble.hidden;
+    closeParameterHelp();
+    bubble.hidden = !willOpen;
+    button.setAttribute("aria-expanded", String(willOpen));
+  });
+  wrapper.append(button, bubble);
+  return wrapper;
+}
+
+function closeParameterHelp() {
+  $$(".parameter-help-bubble:not([hidden])").forEach((bubble) => {
+    bubble.hidden = true;
+    bubble.previousElementSibling?.setAttribute("aria-expanded", "false");
+  });
 }
 
 function compatibleActionPresets(field) {
@@ -751,6 +883,7 @@ function renderComponentFields(config = {}) {
   container.replaceChildren();
   const add = (key, label, kind, value, options = [], extra = {}) => {
     const descriptor = { key, label, kind, options, ...extra };
+    descriptor.help ||= componentParameterHelp[`${type}.${key}`] || componentParameterHelp[key];
     container.append(fieldControl(descriptor, value));
   };
   if (["button", "slider", "dial"].includes(type)) {
@@ -818,6 +951,13 @@ function escapeHtml(value) {
 }
 function formatDate(value) { try { return new Date(value).toLocaleString(); } catch { return value || "—"; } }
 
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".parameter-help")) closeParameterHelp();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeParameterHelp();
+});
+
 $$('.nav-item').forEach((button) => button.addEventListener("click", () => {
   $$('.nav-item').forEach((item) => item.classList.toggle("active", item === button));
   $$('.admin-section').forEach((section) => section.classList.toggle("active", section.id === `section-${button.dataset.section}`));
@@ -825,7 +965,35 @@ $$('.nav-item').forEach((button) => button.addEventListener("click", () => {
 
 $("#saveButton").addEventListener("click", save);
 $("#revertButton").addEventListener("click", revertChanges);
-$("#generateQrButton").addEventListener("click", generateQr);
+$("#openShareFolderButton").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.textContent = "開いています…";
+  try {
+    const result = await api("/api/admin/open-share", { method: "POST" });
+    if (result.path) $("#resolvedTransferDir").textContent = result.path;
+    toast(result.message, result.status !== "ok");
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.textContent = "Shareフォルダを開く";
+    button.disabled = !state.payload.capabilities.path_open?.supported;
+  }
+});
+$("#hapticTestButton").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.textContent = "テスト送信中…";
+  try {
+    const result = await api("/api/admin/test-haptics", { method: "POST" });
+    toast(result.message, result.status !== "accepted");
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.textContent = "スマホの振動をテスト";
+    button.disabled = !state.payload?.server?.active_device_id;
+  }
+});
 $("#disconnectButton").addEventListener("click", async () => { try { await api("/api/admin/disconnect", { method: "POST", body: JSON.stringify({}) }); await load(); toast("切断しました。"); } catch (error) { toast(error.message, true); } });
 $("#addProfileButton").addEventListener("click", () => simpleNameDialog("プロファイルを追加", "新しいプロファイル", (name) => {
   state.payload.config.profiles.push({ id: uid("profile"), name, workspaces: [{ id: uid("workspace"), name: "クイック", icon: "square.grid.2x2", components: [] }] }); markDirty(); renderProfiles(); renderDevices();
@@ -881,15 +1049,18 @@ for (const [selector, key, parser] of [
   ["#localHostnameInput", "local_hostname", (value) => String(value).trim().toLowerCase().replace(/\.local$/, "")],
   ["#transferDirInput", "transfer_directory", String],
   ["#maxUploadInput", "max_upload_mb", Number],
-  ["#pairTtlInput", "pair_token_ttl_seconds", Number],
 ]) {
   $(selector).addEventListener("input", (event) => { state.payload.config.server[key] = parser(event.target.value); markDirty(); });
 }
 $("#hideUnsupportedInput").addEventListener("change", (event) => { state.payload.config.server.hide_unsupported_mobile_components = event.target.checked; markDirty(); });
-$("#addressSelect").addEventListener("change", renderNetworkRoutes);
+$("#addressSelect").addEventListener("change", () => {
+  renderNetworkRoutes();
+  generateQr({ quiet: true });
+});
 $("#refreshNetworksButton").addEventListener("click", async (event) => {
   event.currentTarget.disabled = true;
   await load();
+  await generateQr({ quiet: true });
   event.currentTarget.disabled = false;
 });
 $("#allowPrivilegedInput").addEventListener("change", (event) => {
@@ -897,6 +1068,25 @@ $("#allowPrivilegedInput").addEventListener("change", (event) => {
   state.payload.config.server.allow_privileged_scripts = event.target.checked; markDirty();
 });
 
-addEventListener("beforeunload", (event) => { if (state.dirty) { event.preventDefault(); event.returnValue = ""; } });
+document.addEventListener("visibilitychange", async () => {
+  if (document.hidden) return;
+  const refreshed = await load({ quiet: true });
+  if (refreshed && !state.qrExpiresAt && !state.qrGenerating && !state.qrRefreshTimer) {
+    generateQr({ quiet: true });
+  }
+});
 
-load().then(() => { state.pollTimer = setInterval(() => load({ quiet: true }), 3500); });
+addEventListener("beforeunload", (event) => {
+  clearTimeout(state.qrRefreshTimer);
+  if (state.dirty) { event.preventDefault(); event.returnValue = ""; }
+});
+
+load().then((loaded) => {
+  if (loaded) generateQr();
+  state.pollTimer = setInterval(async () => {
+    const refreshed = await load({ quiet: true });
+    if (refreshed && !state.qrExpiresAt && !state.qrGenerating && !state.qrRefreshTimer) {
+      generateQr({ quiet: true });
+    }
+  }, 3500);
+});

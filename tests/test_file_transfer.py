@@ -16,7 +16,7 @@ def test_file_upload_list_and_download(client: TestClient, app) -> None:
     )
     assert upload.status_code == 200
     name = upload.json()["name"]
-    assert upload.json()["saved_to"].endswith(name)
+    assert upload.json()["saved_to"] == "share"
 
     listing = client.get("/api/mobile/files", headers=headers)
     assert listing.status_code == 200
@@ -55,3 +55,22 @@ def test_filename_is_sanitized(client: TestClient, app) -> None:
     assert upload.status_code == 200
     assert "/" not in upload.json()["name"]
     assert ".." not in upload.json()["name"]
+
+
+def test_upload_never_overwrites_an_existing_file(client: TestClient, app) -> None:
+    paired = pair_device(client, app)
+    headers = {"Authorization": f"Bearer {paired['session_token']}"}
+    share = app.state.runtime.project_dir / "share"
+    share.mkdir(parents=True, exist_ok=True)
+    existing = share / "memo.txt"
+    existing.write_bytes(b"keep-me")
+
+    response = client.post(
+        "/api/mobile/upload",
+        headers=headers,
+        files={"file": ("memo.txt", b"new-data", "text/plain")},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["name"] != "memo.txt"
+    assert existing.read_bytes() == b"keep-me"

@@ -183,6 +183,164 @@ def test_setting_zero_volume_does_not_change_mute(
     assert calls == [["pactl", "set-sink-volume", "@DEFAULT_SINK@", "0%"]]
 
 
+def test_windows_volume_uses_direct_core_audio_without_zeroing(
+    runner: ActionRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner.system = "windows"
+    calls: list[tuple[str, float | bool]] = []
+    monkeypatch.setattr(
+        actions_module.windows_audio,
+        "set_master_volume",
+        lambda value: calls.append(("set", value)),
+    )
+    monkeypatch.setattr(
+        actions_module.windows_audio,
+        "change_master_volume",
+        lambda value: calls.append(("change", value)),
+    )
+    monkeypatch.setattr(
+        actions_module.windows_audio,
+        "set_master_mute",
+        lambda value: calls.append(("mute", value)),
+    )
+
+    runner._volume_set(37)
+    runner._volume_delta(5)
+    runner._set_muted(False)
+
+    assert calls == [("set", 37), ("change", 5), ("mute", False)]
+    assert runner.input.events == []
+
+
+def test_windows_volume_query_uses_the_same_core_audio_state(
+    runner: ActionRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner.system = "windows"
+    monkeypatch.setattr(
+        actions_module.windows_audio,
+        "get_master_state",
+        lambda: {"volume": 64, "muted": False},
+    )
+
+    assert runner._query_volume() == {"volume": 64, "muted": False}
+
+
+def test_recording_stop_uses_the_preset_that_started_recording(
+    runner: ActionRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, str, dict[str, object]]] = []
+    start_preset = ActionPreset(
+        id="record-start",
+        name="record",
+        action_type="recording.toggle",
+        config={"start_command": "start-recorder", "stop_command": "stop-recorder"},
+    )
+    other_preset = ActionPreset(
+        id="record-other",
+        name="other",
+        action_type="recording.toggle",
+        config={"start_command": "other-start", "stop_command": "other-stop"},
+    )
+    monkeypatch.setattr(
+        runner,
+        "_start_recording",
+        lambda preset, variables: calls.append(("start", preset.id, dict(variables))),
+    )
+    monkeypatch.setattr(
+        runner,
+        "_stop_recording",
+        lambda preset, variables: calls.append(("stop", preset.id, dict(variables))),
+    )
+
+    started = runner._handle_recording_toggle(start_preset, "start", None, {"source": "first"})
+    stopped = runner._handle_recording_toggle(other_preset, "stop", None, {"source": "second"})
+
+    assert started.state["recording"] is True
+    assert started.state["recording_started_at"]
+    assert started.state["recording_elapsed_ms"] >= 0
+    assert stopped.state == {
+        "recording": False,
+        "recording_started_at": None,
+        "recording_elapsed_ms": 0,
+    }
+    assert calls == [
+        ("start", "record-start", {"source": "first"}),
+        ("stop", "record-start", {"source": "first"}),
+    ]
+
+
+def test_finished_recording_process_clears_all_recording_state(runner: ActionRunner) -> None:
+    preset = ActionPreset(name="record", action_type="recording.toggle")
+    runner._recording_process = SimpleNamespace(poll=lambda: 0)
+    runner._recording_process_authoritative = True
+    runner._recording_assumed = True
+    runner._recording_preset = preset
+    runner._recording_variables = {"source": "test"}
+    runner._state["recording"] = True
+
+    snapshot = runner.state_snapshot()
+
+    assert snapshot["recording"] is False
+    assert snapshot["recording_started_at"] is None
+    assert snapshot["recording_elapsed_ms"] == 0
+    assert runner._recording_preset is None
+    assert runner._recording_variables == {}
+    assert runner._recording_process_authoritative is False
+    assert runner._state["recording"] is False
+
+
+def test_recording_snapshot_uses_pc_monotonic_elapsed_time(runner: ActionRunner) -> None:
+    runner._recording_assumed = True
+    runner._recording_started_at = "2026-08-01T00:00:00+00:00"
+    runner._recording_started_monotonic = actions_module.time.monotonic() - 2.5
+
+    snapshot = runner.state_snapshot()
+
+    assert snapshot["recording"] is True
+    assert snapshot["recording_started_at"] == "2026-08-01T00:00:00+00:00"
+    assert 2400 <= snapshot["recording_elapsed_ms"] <= 2700
+
+
+def test_gamebar_frame_count_uses_recorded_h264_access_units(
+    runner: ActionRunner, tmp_path: Path
+) -> None:
+    capture = tmp_path / "capture.mp4"
+    capture.write_bytes(
+        b"header"
+        + b"\x00\x00\x00\x02\x09\x10"
+        + b"payload"
+        + b"\x00\x00\x00\x02\x09\x30" * 89
+    )
+
+    assert runner._gamebar_h264_frame_count(capture) == 90
+
+
+@pytest.mark.asyncio
+async def test_screenshot_defaults_to_project_share_and_allows_custom_directory(
+    runner: ActionRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_dir = tmp_path / "Praxis"
+    runner.transfer_base_dir = project_dir
+    saved: list[Path] = []
+    monkeypatch.setattr(runner, "_take_screenshot", lambda path: saved.append(path))
+
+    default_result = await runner.execute(
+        ActionPreset(name="capture", action_type="screenshot.take")
+    )
+    custom_result = await runner.execute(
+        ActionPreset(
+            name="custom capture",
+            action_type="screenshot.take",
+            config={"save_directory": "captures"},
+        )
+    )
+
+    assert default_result.status == "ok"
+    assert custom_result.status == "ok"
+    assert saved[0].parent == project_dir / "share"
+    assert saved[1].parent == project_dir / "captures"
+
+
 def test_tk_clipboard_backend_is_used(
     runner: ActionRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:

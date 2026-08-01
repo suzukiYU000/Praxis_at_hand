@@ -86,6 +86,7 @@ class PynputInputBackend:
         self._pressed_buttons: set[str] = set()
         self._pressed_keys: list[object] = []
         self._move_remainder = (0.0, 0.0)
+        self._scroll_remainder = (0.0, 0.0)
         self._relative_display = None
         try:
             from Xlib.display import Display
@@ -143,7 +144,13 @@ class PynputInputBackend:
 
     def scroll(self, dx: float, dy: float) -> None:
         with self._lock:
-            self.mouse.scroll(int(round(dx)), int(round(dy)))
+            total_x = dx + self._scroll_remainder[0]
+            total_y = dy + self._scroll_remainder[1]
+            step_x = int(round(total_x))
+            step_y = int(round(total_y))
+            self._scroll_remainder = (total_x - step_x, total_y - step_y)
+            if step_x or step_y:
+                self.mouse.scroll(step_x, step_y)
 
     def hotkey(self, *keys: str) -> None:
         resolved = [self._key(key) for key in keys]

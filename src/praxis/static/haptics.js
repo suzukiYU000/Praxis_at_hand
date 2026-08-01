@@ -1,9 +1,11 @@
 const VIBRATION_PATTERNS = Object.freeze({
-  selection: 8,
-  light: 12,
-  success: [12, 32, 18],
-  warning: [18, 28, 18],
-  error: [24, 32, 24],
+  // Approximate Apple's compact transient impacts within the duration-only Web API.
+  selection: 4,
+  light: 5,
+  success: 6,
+  warning: [24, 80, 18],
+  error: [26, 65, 26, 65, 26],
+  diagnostic: 6,
 });
 
 class VibrationApiAdapter {
@@ -15,6 +17,7 @@ class VibrationApiAdapter {
 
   constructor(navigatorObject) {
     this.navigator = navigatorObject;
+    this.mode = "vibration-api";
   }
 
   trigger(kind) {
@@ -43,6 +46,7 @@ class WebKitSwitchAdapter {
 
   constructor(documentObject) {
     this.document = documentObject;
+    this.mode = "webkit-switch";
   }
 
   trigger() {
@@ -85,6 +89,10 @@ class WebKitSwitchAdapter {
 }
 
 class NoopAdapter {
+  constructor() {
+    this.mode = "none";
+  }
+
   trigger() {
     return false;
   }
@@ -105,6 +113,12 @@ function createHaptics(
   const adapter =
     adapterFactories.map((factory) => factory.create(environment)).find(Boolean) || new NoopAdapter();
   return Object.freeze({
+    status() {
+      return Object.freeze({
+        supported: adapter.mode !== "none",
+        mode: adapter.mode || "none",
+      });
+    },
     trigger(kind = "selection") {
       try {
         return Boolean(adapter.trigger(kind));

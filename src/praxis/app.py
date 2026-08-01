@@ -8,12 +8,13 @@ import math
 import os
 import re
 import secrets
+import subprocess
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import quote, urlparse
 
 import qrcode
@@ -51,6 +52,7 @@ from .models import (
     utc_now_iso,
 )
 from .network import choose_advertise_host, discover_ipv4_addresses
+from .platform_paths import PathOpenUnavailableError, open_path
 from .security import (
     PairTokenManager,
     Session,
@@ -62,19 +64,28 @@ from .security import (
 
 STATIC_DIR = Path(__file__).parent / "static"
 TEMPLATE_DIR = Path(__file__).parent / "templates"
+PROJECT_DIR = Path(__file__).resolve().parents[2]
 SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._()\-\u3000-\u9fff]+")
+RELOAD_RESUME_WINDOW = timedelta(hours=1)
+PAIRING_QR_TTL_SECONDS = 600
+PAIRING_SCAN_GRACE_SECONDS = 600
+ADMIN_TOKEN_HEADER = "X-Praxis-Admin-Token"
 
 
 @dataclass
 class Runtime:
     store: ConfigStore
+    project_dir: Path
     advertise_host: str
     port: int
     scheme: str
     bind_host: str = "0.0.0.0"
     testing: bool = False
     mock_input: bool = False
-    pair_tokens: PairTokenManager = field(default_factory=PairTokenManager)
+    admin_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    pair_tokens: PairTokenManager = field(
+        default_factory=lambda: PairTokenManager(PAIRING_SCAN_GRACE_SECONDS)
+    )
     sessions: SessionManager = field(default_factory=SessionManager)
     capabilities: dict[str, dict[str, Any]] = field(default_factory=dict)
     input_backend: InputBackend | None = None
@@ -83,6 +94,7 @@ class Runtime:
     active_socket: WebSocket | None = None
     active_connection: dict[str, Any] | None = None
     active_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    pending_haptic_tests: dict[str, asyncio.Future[dict[str, Any]]] = field(default_factory=dict)
     stream_last_seen: dict[tuple[str, str], float] = field(default_factory=dict)
     latest_stream_state: dict[str, Any] = field(default_factory=dict)
     mdns_advertiser: MdnsAdvertiser | None = None
@@ -122,6 +134,17 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
+def _within_reload_resume_window(device: Device) -> bool:
+    try:
+        last_authenticated = datetime.fromisoformat(device.last_seen_at)
+        if last_authenticated.tzinfo is None:
+            last_authenticated = last_authenticated.replace(tzinfo=timezone.utc)
+        elapsed = datetime.now(timezone.utc) - last_authenticated.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return False
+    return timedelta(0) <= elapsed <= RELOAD_RESUME_WINDOW
+
+
 def _bounded_float(value: Any, default: float, minimum: float, maximum: float) -> float:
     try:
         number = float(value)
@@ -150,6 +173,31 @@ def _client_is_loopback(request: Request, testing: bool) -> bool:
     if testing and host in {"testclient", "127.0.0.1", "::1"}:
         return True
     return host in {"127.0.0.1", "::1", "localhost"}
+
+
+def _admin_host_is_allowed(request: Request, testing: bool) -> bool:
+    requested_host = (urlparse(f"//{request.headers.get('host', '')}").hostname or "").lower()
+    allowed = {"localhost", "127.0.0.1", "::1"}
+    if testing:
+        allowed.add("testserver")
+    return requested_host.rstrip(".") in allowed
+
+
+def _admin_origin_is_allowed(request: Request) -> bool:
+    if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
+        return False
+    origin = request.headers.get("origin")
+    if not origin:
+        return True
+    source = urlparse(origin)
+    target = urlparse(f"{request.url.scheme}://{request.headers.get('host', '')}")
+    return (
+        source.scheme in {"http", "https"}
+        and source.scheme == target.scheme
+        and source.hostname is not None
+        and source.hostname.rstrip(".").lower() == (target.hostname or "").rstrip(".").lower()
+        and source.port == target.port
+    )
 
 
 def _describe_websocket_connection(websocket: WebSocket) -> dict[str, Any]:
@@ -181,6 +229,21 @@ def _safe_filename(name: str) -> str:
     name = Path(name).name.strip().replace("\x00", "")
     cleaned = SAFE_FILENAME_RE.sub("_", name).strip("._")
     return cleaned[:180] or f"upload_{secrets.token_hex(4)}"
+
+
+def _create_unique_upload_file(directory: Path, filename: str) -> tuple[Path, BinaryIO]:
+    base = directory / filename
+    for attempt in range(32):
+        target = (
+            base
+            if attempt == 0
+            else base.with_name(f"{base.stem}_{secrets.token_hex(4)}{base.suffix}")
+        )
+        try:
+            return target, target.open("xb")
+        except FileExistsError:
+            continue
+    raise OSError("安全な保存ファイル名を確保できませんでした。")
 
 
 def _bearer_token(authorization: str | None) -> str | None:
@@ -251,6 +314,7 @@ class DisconnectRequest(BaseModel):
 def create_app(
     *,
     data_dir: Path | None = None,
+    project_dir: Path | None = None,
     advertise_host: str | None = None,
     bind_host: str = "0.0.0.0",
     port: int = 8765,
@@ -260,6 +324,7 @@ def create_app(
     enable_mdns: bool = True,
 ) -> FastAPI:
     store = ConfigStore(data_dir)
+    resolved_project_dir = Path(project_dir or PROJECT_DIR).resolve()
     ensure_local_asset_directories()
     resolved_host = choose_advertise_host(advertise_host)
     capabilities = detect_capabilities(mock_input=mock_input)
@@ -276,6 +341,7 @@ def create_app(
         input_backend = MockInputBackend()
     runtime = Runtime(
         store=store,
+        project_dir=resolved_project_dir,
         advertise_host=resolved_host,
         port=port,
         scheme=scheme,
@@ -286,7 +352,12 @@ def create_app(
         input_backend=input_backend,
         applications=[item.as_dict() for item in discover_applications()],
     )
-    runtime.actions = ActionRunner(store, input_backend, capabilities)
+    runtime.actions = ActionRunner(
+        store,
+        input_backend,
+        capabilities,
+        transfer_base_dir=resolved_project_dir,
+    )
     if enable_mdns and not testing:
         server_settings = store.config.server
         runtime.mdns_advertiser = MdnsAdvertiser(
@@ -317,6 +388,9 @@ def create_app(
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+        response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
+        response.headers.setdefault("X-DNS-Prefetch-Control", "off")
         response.headers.setdefault(
             "Permissions-Policy",
             "camera=(), microphone=(), geolocation=(), "
@@ -356,6 +430,14 @@ def create_app(
     async def require_admin(request: Request) -> None:
         if not _client_is_loopback(request, runtime.testing):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="PCのlocalhostからのみ利用できます。")
+        if not _admin_host_is_allowed(request, runtime.testing):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="管理画面のHostが許可されていません。")
+        if not _admin_origin_is_allowed(request):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="異なるWebサイトからの管理操作は許可されていません。")
+        if request.url.path.startswith("/api/admin/"):
+            supplied_token = request.headers.get(ADMIN_TOKEN_HEADER, "")
+            if not secrets.compare_digest(supplied_token, runtime.admin_token):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="管理APIトークンが無効です。")
 
     async def require_session(authorization: str | None = Header(default=None)) -> tuple[Session, Device]:
         token = _bearer_token(authorization)
@@ -369,19 +451,40 @@ def create_app(
         return session, device
 
     @app.get("/", response_class=HTMLResponse)
+    async def pairing_required_page() -> HTMLResponse:
+        return HTMLResponse(
+            (TEMPLATE_DIR / "pair_required.html").read_text(encoding="utf-8"),
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
     @app.get("/pair", response_class=HTMLResponse)
-    async def mobile_page() -> HTMLResponse:
+    async def mobile_page(t: str | None = None) -> HTMLResponse:
+        if not t or not runtime.pair_tokens.reserve(t, PAIRING_SCAN_GRACE_SECONDS):
+            return HTMLResponse(
+                (TEMPLATE_DIR / "pair_required.html").read_text(encoding="utf-8"),
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
+        return HTMLResponse((TEMPLATE_DIR / "mobile.html").read_text(encoding="utf-8"))
+
+    @app.get("/mobile", response_class=HTMLResponse)
+    async def remembered_mobile_page() -> HTMLResponse:
         return HTMLResponse((TEMPLATE_DIR / "mobile.html").read_text(encoding="utf-8"))
 
     @app.get("/pair/start", response_class=HTMLResponse)
     async def pairing_start_page(t: str) -> HTMLResponse:
+        if not runtime.pair_tokens.reserve(t, PAIRING_SCAN_GRACE_SECONDS):
+            return HTMLResponse(
+                (TEMPLATE_DIR / "pair_required.html").read_text(encoding="utf-8"),
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
         page = (TEMPLATE_DIR / "pair_start.html").read_text(encoding="utf-8")
         page = page.replace("{{PAIR_TOKEN_HTML}}", escape(t, quote=True))
         return HTMLResponse(page.replace("{{PAIR_TOKEN_URL}}", quote(t, safe="")))
 
     @app.get("/admin", response_class=HTMLResponse, dependencies=[Depends(require_admin)])
     async def admin_page() -> HTMLResponse:
-        return HTMLResponse((TEMPLATE_DIR / "admin.html").read_text(encoding="utf-8"))
+        page = (TEMPLATE_DIR / "admin.html").read_text(encoding="utf-8")
+        return HTMLResponse(page.replace("{{ADMIN_TOKEN}}", escape(runtime.admin_token, quote=True)))
 
     @app.get("/manifest.webmanifest")
     async def manifest() -> FileResponse:
@@ -446,6 +549,14 @@ def create_app(
         device = config.find_device(payload.device_id)
         if not device or not device.enabled or not verify_secret(payload.device_secret, device.secret_hash):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="記憶済み端末を確認できません。")
+        if payload.pair_token:
+            if not runtime.pair_tokens.consume(payload.pair_token):
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="QRコードが無効または期限切れです。")
+        elif not _within_reload_resume_window(device):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="QR認証から1時間を超えています。新しいQRコードを読み取ってください。",
+            )
 
         def update(candidate: AppConfig) -> None:
             target = candidate.find_device(device.id)
@@ -500,32 +611,35 @@ def create_app(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"PCの受け渡しフォルダを作成できません: {exc.strerror or exc}",
             ) from exc
-        target = transfer_dir / _safe_filename(file.filename or "upload.bin")
-        if target.exists():
-            target = target.with_name(f"{target.stem}_{secrets.token_hex(3)}{target.suffix}")
+        safe_name = _safe_filename(file.filename or "upload.bin")
         limit = config.server.max_upload_mb * 1024 * 1024
         written = 0
+        target: Path | None = None
         try:
-            with target.open("wb") as output:
+            target, output = _create_unique_upload_file(transfer_dir, safe_name)
+            with output:
                 while chunk := await file.read(1024 * 1024):
                     written += len(chunk)
                     if written > limit:
                         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="ファイルが上限を超えています。")
                     output.write(chunk)
         except HTTPException:
-            target.unlink(missing_ok=True)
+            if target is not None:
+                target.unlink(missing_ok=True)
             raise
         except OSError as exc:
-            target.unlink(missing_ok=True)
+            if target is not None:
+                target.unlink(missing_ok=True)
             raise HTTPException(
                 status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
-                detail=f"PCへファイルを保存できません: {exc.strerror or exc}",
+                detail="PCへファイルを安全に保存できませんでした。",
             ) from exc
+        assert target is not None
         return {
             "status": "ok",
             "name": target.name,
             "size": written,
-            "saved_to": str(target),
+            "saved_to": transfer_dir.name or "受け渡しフォルダ",
         }
 
     @app.get("/api/mobile/files")
@@ -570,6 +684,25 @@ def create_app(
         runtime.applications = [item.as_dict() for item in discover_applications()]
         return {"applications": runtime.applications}
 
+    @app.post("/api/admin/open-share", dependencies=[Depends(require_admin)])
+    async def admin_open_share() -> dict[str, str]:
+        try:
+            transfer_dir = _transfer_directory(runtime)
+            await asyncio.to_thread(open_path, transfer_dir)
+        except PathOpenUnavailableError as exc:
+            return {"status": "unavailable", "path": "", "message": str(exc)}
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {
+                "status": "error",
+                "path": "",
+                "message": f"Shareフォルダを開けませんでした: {exc}",
+            }
+        return {
+            "status": "ok",
+            "path": str(transfer_dir),
+            "message": "Shareフォルダを開きました。",
+        }
+
     @app.put("/api/admin/config", dependencies=[Depends(require_admin)])
     async def replace_config(payload: ConfigEnvelope) -> dict[str, Any]:
         runtime.store.replace(payload.config)
@@ -592,7 +725,9 @@ def create_app(
             available.add(runtime.mdns_status.hostname)
         if host not in available and not runtime.testing:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="PC上で確認できないアドレスです。")
-        token = runtime.pair_tokens.issue(runtime.store.config.server.pair_token_ttl_seconds)
+        token = runtime.pair_tokens.current() or runtime.pair_tokens.issue(
+            PAIRING_QR_TTL_SECONDS
+        )
         url = f"{runtime.scheme}://{host}:{runtime.port}/pair/start?t={token.value}"
         return {"url": url, "expires_at": _iso(token.expires_at), "qr_data_url": _pair_qr_data_url(url)}
 
@@ -602,6 +737,54 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="指定端末は接続中ではありません。")
         await runtime.disconnect_active()
         return {"status": "ok"}
+
+    @app.post("/api/admin/test-haptics", dependencies=[Depends(require_admin)])
+    async def admin_test_haptics() -> dict[str, Any]:
+        socket = runtime.active_socket
+        if socket is None or runtime.active_device_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="接続中のスマートフォンがありません。",
+            )
+        request_id = secrets.token_urlsafe(12)
+        result_future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        runtime.pending_haptic_tests[request_id] = result_future
+        try:
+            await socket.send_json({"type": "haptic_test", "request_id": request_id})
+            try:
+                result = await asyncio.wait_for(result_future, timeout=2.5)
+            except TimeoutError:
+                return {
+                    "status": "no-response",
+                    "message": "スマートフォンから応答がありません。画面を開いた状態で再試行してください。",
+                }
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="スマートフォンへ振動テストを送信できませんでした。",
+            ) from exc
+        finally:
+            runtime.pending_haptic_tests.pop(request_id, None)
+
+        if not result["supported"]:
+            return {
+                "status": "unsupported",
+                "message": "スマートフォンのブラウザは振動APIに対応していません。Android版Chromeで開いてください。",
+            }
+        if not result["user_activated"]:
+            return {
+                "status": "needs-interaction",
+                "message": "スマートフォン画面を一度タップしてから再試行してください。",
+            }
+        if not result["accepted"]:
+            return {
+                "status": "rejected",
+                "message": "振動がブラウザまたはAndroidの設定で無効になっています。",
+            }
+        return {
+            "status": "accepted",
+            "message": "スマートフォンへ振動テストを送信しました。",
+        }
 
     @app.post("/api/admin/test-action/{preset_id}", dependencies=[Depends(require_admin)])
     async def test_action(preset_id: str) -> JSONResponse:
@@ -670,7 +853,7 @@ def create_app(
 def _transfer_directory(runtime: Runtime) -> Path:
     configured = Path(os.path.expandvars(os.path.expanduser(runtime.store.config.server.transfer_directory)))
     if not configured.is_absolute():
-        configured = runtime.store.data_dir / configured
+        configured = runtime.project_dir / configured
     configured.mkdir(parents=True, exist_ok=True)
     return configured
 
@@ -715,6 +898,7 @@ def build_mobile_payload(runtime: Runtime, device: Device) -> dict[str, Any]:
 
 def build_admin_payload(runtime: Runtime) -> dict[str, Any]:
     config = runtime.store.config
+    current_pair_token = runtime.pair_tokens.current()
     addresses = [item.__dict__ for item in discover_ipv4_addresses()]
     if runtime.mdns_status and runtime.mdns_status.supported:
         addresses.insert(
@@ -754,6 +938,9 @@ def build_admin_payload(runtime: Runtime) -> dict[str, Any]:
             "data_dir": str(runtime.store.data_dir),
             "config_path": str(runtime.store.config_path),
             "transfer_directory": str(_transfer_directory(runtime)),
+            "pairing_token_expires_at": (
+                _iso(current_pair_token.expires_at) if current_pair_token else None
+            ),
             "active_device_id": runtime.active_device_id,
             "active_connection": runtime.active_connection,
             "input_backend": type(runtime.input_backend).__name__,
@@ -796,6 +983,17 @@ async def handle_mobile_message(
 
     if kind == "heartbeat":
         await websocket.send_json({"type": "heartbeat", "at": utc_now_iso()})
+        return False
+    if kind == "haptic_test_result":
+        result_future = runtime.pending_haptic_tests.get(request_id or "")
+        if result_future and not result_future.done():
+            result_future.set_result(
+                {
+                    "supported": bool(message.get("supported")),
+                    "accepted": bool(message.get("accepted")),
+                    "user_activated": bool(message.get("user_activated")),
+                }
+            )
         return False
     if kind == "client_suspend":
         await websocket.send_json({"type": "suspended"})

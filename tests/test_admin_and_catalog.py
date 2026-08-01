@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
+import praxis.app as app_module
 from praxis.catalog import ACTION_CATALOG
+from praxis.platform_paths import PathOpenUnavailableError
 
 
 def test_catalog_contains_all_requested_initial_actions() -> None:
@@ -32,6 +36,7 @@ def test_admin_state_has_capability_and_network_information(client: TestClient) 
     assert payload["capabilities"]["pointer_input"]["supported"] is True
     assert payload["server"]["mdns"]["hostname"].endswith(".local")
     assert payload["config"]["server"]["hide_unsupported_mobile_components"] is True
+    assert payload["server"]["pairing_token_expires_at"] is None
     assert isinstance(payload["applications"], list)
     assert "icon_directory" in payload["local_assets"]
     assert "script_directory" in payload["local_assets"]
@@ -44,10 +49,97 @@ def test_script_catalog_supports_local_shell_files_and_terminal() -> None:
     assert fields["run_in_terminal"]["kind"] == "boolean"
 
 
+def test_screenshot_catalog_exposes_project_relative_save_directory() -> None:
+    screenshot = next(item for item in ACTION_CATALOG if item["type"] == "screenshot.take")
+    fields = {item["key"]: item for item in screenshot["fields"]}
+    assert fields["save_directory"]["default"] == "share"
+    assert "Praxisプロジェクト" in fields["save_directory"]["help"]
+
+
 def test_admin_can_refresh_installed_application_candidates(client: TestClient) -> None:
     response = client.get("/api/admin/applications")
     assert response.status_code == 200
     assert isinstance(response.json()["applications"], list)
+
+
+def test_admin_api_requires_its_ephemeral_page_token(app) -> None:
+    with TestClient(app) as raw_client:
+        denied = raw_client.get("/api/admin/state")
+        allowed = raw_client.get(
+            "/api/admin/state",
+            headers={"X-Praxis-Admin-Token": app.state.runtime.admin_token},
+        )
+
+    assert denied.status_code == 403
+    assert allowed.status_code == 200
+
+
+def test_admin_rejects_dns_rebinding_and_cross_site_requests(client: TestClient) -> None:
+    hostile_host = client.get(
+        "/api/admin/state", headers={"Host": "attacker.example"}
+    )
+    hostile_origin = client.post(
+        "/api/admin/pairing",
+        headers={"Origin": "https://attacker.example"},
+        json={"advertise_host": "127.0.0.1"},
+    )
+    cross_site = client.post(
+        "/api/admin/pairing",
+        headers={"Sec-Fetch-Site": "cross-site"},
+        json={"advertise_host": "127.0.0.1"},
+    )
+
+    assert hostile_host.status_code == 403
+    assert hostile_origin.status_code == 403
+    assert cross_site.status_code == 403
+
+
+def test_admin_page_embeds_token_without_putting_it_in_the_url(client: TestClient, app) -> None:
+    response = client.get("/admin")
+
+    assert response.status_code == 200
+    assert app.state.runtime.admin_token in response.text
+    assert "{{ADMIN_TOKEN}}" not in response.text
+    assert app.state.runtime.admin_token not in str(response.url)
+
+
+def test_admin_can_open_resolved_transfer_directory(
+    client: TestClient, monkeypatch
+) -> None:
+    opened: list[Path] = []
+    monkeypatch.setattr(app_module, "open_path", opened.append)
+
+    response = client.post("/api/admin/open-share")
+
+    assert response.status_code == 200
+    resolved = Path(response.json()["path"])
+    assert opened == [resolved]
+    assert resolved.is_dir()
+
+
+def test_open_share_failure_is_reported_without_stopping_the_server(
+    client: TestClient, monkeypatch
+) -> None:
+    def unavailable(_path: Path) -> None:
+        raise PathOpenUnavailableError("GUIセッションがありません。")
+
+    monkeypatch.setattr(app_module, "open_path", unavailable)
+
+    response = client.post("/api/admin/open-share")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "unavailable",
+        "path": "",
+        "message": "GUIセッションがありません。",
+    }
+    assert client.get("/api/admin/state").status_code == 200
+
+
+def test_haptic_test_requires_an_active_phone(client: TestClient) -> None:
+    response = client.post("/api/admin/test-haptics")
+    assert response.status_code == 409
+    assert response.json()["detail"] == "接続中のスマートフォンがありません。"
 
 
 def test_pairing_qr_is_generated(client: TestClient) -> None:
@@ -57,13 +149,25 @@ def test_pairing_qr_is_generated(client: TestClient) -> None:
     assert payload["url"].startswith("http://127.0.0.1:8765/pair/start?t=")
     assert payload["qr_data_url"].startswith("data:image/png;base64,")
 
+    repeated = client.post(
+        "/api/admin/pairing", json={"advertise_host": "127.0.0.1"}
+    ).json()
+    assert repeated["url"] == payload["url"]
+    assert repeated["expires_at"] == payload["expires_at"]
 
-def test_pairing_qr_opens_script_free_safari_start_page(client: TestClient) -> None:
-    response = client.get("/pair/start?t=test-token%22%3E%3Cscript%3E")
+
+def test_pairing_qr_opens_script_free_safari_start_page(client: TestClient, app) -> None:
+    token = app.state.runtime.pair_tokens.issue(30)
+    response = client.get(f"/pair/start?t={token.value}")
     assert response.status_code == 200
     assert 'action="/pair"' in response.text
-    assert 'value="test-token&quot;&gt;&lt;script&gt;"' in response.text
-    assert 'content="1;url=/pair?t=test-token%22%3E%3Cscript%3E"' in response.text
+    assert f'value="{token.value}"' in response.text
+    assert f'content="1;url=/pair?t={token.value}"' in response.text
     assert "<script" not in response.text
     assert "Safariで接続を開始" in response.text
     assert response.headers["cache-control"] == "no-store"
+
+    rejected = client.get("/pair/start?t=test-token%22%3E%3Cscript%3E")
+    assert rejected.status_code == 401
+    assert "<script" not in rejected.text
+    assert "test-token" not in rejected.text

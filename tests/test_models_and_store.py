@@ -23,6 +23,10 @@ def test_default_config_contains_requested_action_catalog_components() -> None:
     assert {"button", "touchpad", "slider", "dial", "transfer", "joystick", "sensor", "feedback"} <= component_types
     assert len(config.profiles) >= 2
     assert config.server.local_hostname.startswith("praxis-")
+    screenshot = next(
+        preset for preset in config.action_presets if preset.action_type == "screenshot.take"
+    )
+    assert screenshot.config["save_directory"] == "share"
 
 
 def test_trackpad_rotation_is_normalized_and_validated() -> None:
@@ -125,6 +129,7 @@ def test_store_migrates_legacy_product_directory_and_branding(
     payload = build_default_config().model_dump(mode="json")
     payload["server"]["display_name"] = legacy_name
     payload["server"]["local_hostname"] = legacy_host_prefix + "12345678"
+    payload["server"]["transfer_directory"] = "transfers"
     (legacy_directory / "config.json").write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8"
     )
@@ -135,6 +140,7 @@ def test_store_migrates_legacy_product_directory_and_branding(
     assert not legacy_directory.exists()
     assert store.config.server.display_name == "Praxis"
     assert store.config.server.local_hostname == "praxis-12345678"
+    assert store.config.server.transfer_directory == "share"
     saved = json.loads(store.config_path.read_text(encoding="utf-8"))
     assert saved["server"]["display_name"] == "Praxis"
 

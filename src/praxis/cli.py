@@ -9,7 +9,7 @@ from pathlib import Path
 import qrcode
 import uvicorn
 
-from .app import create_app
+from .app import PAIRING_QR_TTL_SECONDS, create_app
 from .network import choose_advertise_host, discover_ipv4_addresses
 from .security import is_process_elevated
 
@@ -22,7 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="0.0.0.0", help="待受アドレス（既定: 0.0.0.0）")
     parser.add_argument("--port", type=int, default=8765, help="待受ポート（既定: 8765）")
     parser.add_argument("--advertise-host", help="QRコードに載せるPCのIPアドレス")
-    parser.add_argument("--data-dir", type=Path, help="設定・受信ファイルの保存先")
+    parser.add_argument("--data-dir", type=Path, help="設定データの保存先")
     parser.add_argument("--https-cert", type=Path, help="HTTPS証明書（PEM）")
     parser.add_argument("--https-key", type=Path, help="HTTPS秘密鍵（PEM）")
     parser.add_argument("--mock-input", action="store_true", help="実際のPC入力を行わずイベントを記録する")
@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     runtime = app.state.runtime
     admin_url = f"{scheme}://127.0.0.1:{args.port}/admin"
-    token = runtime.pair_tokens.issue(runtime.store.config.server.pair_token_ttl_seconds)
+    token = runtime.pair_tokens.issue(PAIRING_QR_TTL_SECONDS)
     pair_url = f"{scheme}://{advertise_host}:{args.port}/pair/start?t={token.value}"
 
     print("\nPraxis")

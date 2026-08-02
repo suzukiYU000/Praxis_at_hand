@@ -15,6 +15,7 @@ from pathlib import Path
 
 MINIMUM_PYTHON = (3, 10)
 BOOTSTRAP_DIRECTORY = ".praxis-bootstrap"
+SYNC_STAMP = ".praxis-sync-stamp"
 UV_REQUIREMENT = "uv>=0.8,<1"
 DEFAULT_PORT = 8765
 WINDOWS_FIREWALL_RULE = "Praxis (TCP {port}, Local subnet)"
@@ -165,6 +166,9 @@ def setup_environment(
     if not include_dev:
         command = [*command, "--no-dev"]
     runner(command, check=True, cwd=project_root)
+    environment = project_root / ".venv"
+    environment.mkdir(parents=True, exist_ok=True)
+    (environment / SYNC_STAMP).touch()
     return uv
 
 

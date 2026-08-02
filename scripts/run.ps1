@@ -2,14 +2,19 @@ $ErrorActionPreference = "Stop"
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $ProjectRoot
-$UvCommand = Get-Command uv -ErrorAction SilentlyContinue
-$BootstrapUv = Join-Path $ProjectRoot ".praxis-bootstrap\Scripts\uv.exe"
+$PraxisCommand = Join-Path $ProjectRoot ".venv\Scripts\praxis.exe"
+$SyncStamp = Join-Path $ProjectRoot ".venv\.praxis-sync-stamp"
+$ProjectFile = Join-Path $ProjectRoot "pyproject.toml"
+$LockFile = Join-Path $ProjectRoot "uv.lock"
 
-if ($UvCommand) {
-    $Uv = $UvCommand.Source
-} elseif (Test-Path $BootstrapUv) {
-    $Uv = $BootstrapUv
-} else {
+$NeedsSetup = -not (Test-Path $PraxisCommand) -or -not (Test-Path $SyncStamp)
+if (-not $NeedsSetup) {
+    $StampTime = (Get-Item $SyncStamp).LastWriteTimeUtc
+    $NeedsSetup = (Get-Item $ProjectFile).LastWriteTimeUtc -gt $StampTime `
+        -or (Get-Item $LockFile).LastWriteTimeUtc -gt $StampTime
+}
+
+if ($NeedsSetup) {
     $PythonLauncher = Get-Command py -ErrorAction SilentlyContinue
     if ($PythonLauncher) {
         $PythonExecutable = $PythonLauncher.Source
@@ -20,8 +25,12 @@ if ($UvCommand) {
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }
-    $Uv = $BootstrapUv
 }
 
-& $Uv run --no-dev praxis @args
+if (-not (Test-Path $PraxisCommand)) {
+    Write-Error "Praxisの実行環境を準備できませんでした: $PraxisCommand"
+    exit 1
+}
+
+& $PraxisCommand @args
 exit $LASTEXITCODE

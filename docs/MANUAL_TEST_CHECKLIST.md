@@ -23,6 +23,7 @@
 - [ ] Linuxで `python setup_desktop.py` を実行すると実行可能な `Praxis.desktop` が作成される
 - [ ] `uv` がPATHにないLinuxで `python setup_desktop.py` だけを実行しても、環境準備後にショートカットが作成される
 - [ ] Windowsで同じコマンドを実行すると、環境準備後に `Praxis.lnk` が作成される
+- [ ] 準備済み環境ではデスクトップアイコンから `.venv` のPraxisが直接起動し、UV同期を繰り返さない
 - [ ] `python setup_desktop.py --remove` を複数回実行してもエラーにならない
 - [ ] PCとスマートフォンの時計がおおむね一致
 - [ ] PCを通常ユーザーで使用

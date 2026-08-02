@@ -36,6 +36,7 @@ def test_setup_uses_project_uv_when_system_uv_is_missing(tmp_path, monkeypatch) 
     assert calls == [
         ([str(uv), "sync", "--no-dev"], {"check": True, "cwd": project})
     ]
+    assert (project / ".venv" / setup.SYNC_STAMP).is_file()
 
 
 def test_setup_dev_includes_development_dependencies(tmp_path, monkeypatch) -> None:
@@ -51,6 +52,7 @@ def test_setup_dev_includes_development_dependencies(tmp_path, monkeypatch) -> N
     )
 
     assert calls == [([str(uv), "sync"], {"check": True, "cwd": project})]
+    assert (project / ".venv" / setup.SYNC_STAMP).is_file()
 
 
 def test_setup_bootstraps_uv_into_project_directory(tmp_path, monkeypatch) -> None:

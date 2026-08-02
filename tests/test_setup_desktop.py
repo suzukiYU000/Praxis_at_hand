@@ -44,6 +44,19 @@ def test_windows_shortcut_command_uses_run_ps1(tmp_path: Path) -> None:
     assert "WorkingDirectory" in command
 
 
+def test_icon_launchers_run_the_prepared_praxis_environment_directly() -> None:
+    project = Path(__file__).resolve().parents[1]
+    linux = (project / "scripts" / "run.sh").read_text(encoding="utf-8")
+    windows = (project / "scripts" / "run.ps1").read_text(encoding="utf-8")
+
+    assert 'praxis_command="$project_root/.venv/bin/praxis"' in linux
+    assert 'exec "$praxis_command" "$@"' in linux
+    assert '".venv\\Scripts\\praxis.exe"' in windows
+    assert "& $PraxisCommand @args" in windows
+    assert "run --no-dev praxis" not in linux
+    assert "run --no-dev praxis" not in windows
+
+
 def test_setup_remove_is_idempotent(tmp_path: Path) -> None:
     setup = load_setup_module()
     desktop = tmp_path / "Desktop"

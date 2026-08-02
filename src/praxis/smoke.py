@@ -59,6 +59,16 @@ async def simulate_mobile_signals() -> dict[str, Any]:
         backend = runtime.input_backend
         if not isinstance(backend, MockInputBackend):
             raise RuntimeError("擬似信号試験でモック入力バックエンドを開始できませんでした。")
+        runtime.capabilities["clipboard"] = {"supported": True}
+
+        async def simulated_active_text() -> str:
+            return ""
+
+        async def simulated_edit_active_text(delete_before: int, text: str) -> None:
+            backend.edit_text(delete_before, text)
+
+        runtime.actions.capture_active_text = simulated_active_text  # type: ignore[method-assign,union-attr]
+        runtime.actions.edit_active_text = simulated_edit_active_text  # type: ignore[method-assign,union-attr]
 
         server = uvicorn.Server(
             uvicorn.Config(
@@ -100,6 +110,13 @@ async def simulate_mobile_signals() -> dict[str, Any]:
                 bootstrap = json.loads(await websocket.recv())
                 if bootstrap.get("type") != "bootstrap":
                     raise AssertionError("WebSocketの初期応答がbootstrapではありません。")
+                keyboard_component_id = next(
+                    component["id"]
+                    for profile in bootstrap["payload"]["profiles"]
+                    for workspace in profile["workspaces"]
+                    for component in workspace["components"]
+                    if component["type"] == "keyboard"
+                )
 
                 await websocket.send(
                     json.dumps(
@@ -116,6 +133,38 @@ async def simulate_mobile_signals() -> dict[str, Any]:
                 await websocket.send(json.dumps({"type": "pointer_up", "button": "left"}))
                 await websocket.send(json.dumps({"type": "pointer_click", "button": "right"}))
                 await websocket.send(json.dumps({"type": "scroll", "dx": 0, "dy": -3}))
+                await websocket.send(
+                    json.dumps(
+                        {
+                            "type": "keyboard_activate",
+                            "request_id": "smoke-keyboard-sync",
+                            "session_id": "smoke-keyboard-session",
+                            "component_id": keyboard_component_id,
+                        }
+                    )
+                )
+                keyboard_value = json.loads(await websocket.recv())
+                if keyboard_value.get("type") != "keyboard_value":
+                    raise AssertionError("PC入力欄の同期結果が返りませんでした。")
+                await websocket.send(
+                    json.dumps(
+                        {
+                            "type": "keyboard_edit",
+                            "request_id": "smoke-keyboard",
+                            "session_id": "smoke-keyboard-session",
+                            "component_id": keyboard_component_id,
+                            "base_state_version": 0,
+                            "state_version": 1,
+                            "delete_before": 0,
+                            "text": "Praxis",
+                            "retained_text": "",
+                            "removed_text": "",
+                        }
+                    )
+                )
+                keyboard_applied = json.loads(await websocket.recv())
+                if keyboard_applied.get("type") != "keyboard_edit_applied":
+                    raise AssertionError("キーボード入力の適用確認が返りませんでした。")
                 await websocket.send(
                     json.dumps(
                         {
@@ -141,7 +190,7 @@ async def simulate_mobile_signals() -> dict[str, Any]:
                     raise AssertionError("管理画面の接続状態に擬似スマホが反映されませんでした。")
 
             event_names = [event[0] for event in backend.events]
-            required_events = {"move", "down", "up", "click", "scroll", "hotkey"}
+            required_events = {"move", "down", "up", "click", "scroll", "hotkey", "edit_text"}
             missing = sorted(required_events - set(event_names))
             if missing:
                 raise AssertionError(f"発火しなかった入力イベント: {', '.join(missing)}")
@@ -149,6 +198,8 @@ async def simulate_mobile_signals() -> dict[str, Any]:
                 raise AssertionError("ポインター移動値が入力バックエンドへ届きませんでした。")
             if ("click", "right") not in backend.events:
                 raise AssertionError("右クリックが入力バックエンドへ届きませんでした。")
+            if ("edit_text", 0, "Praxis") not in backend.events:
+                raise AssertionError("キーボード入力が入力バックエンドへ届きませんでした。")
 
             return {
                 "status": "ok",
@@ -161,6 +212,7 @@ async def simulate_mobile_signals() -> dict[str, Any]:
                     "button down/up",
                     "right click",
                     "scroll",
+                    "native keyboard text",
                     "registered action",
                     "admin active connection",
                 ],

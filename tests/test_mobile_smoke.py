@@ -10,6 +10,6 @@ def test_simulated_mobile_signals_fire_expected_events() -> None:
 
     assert result["status"] == "ok"
     assert "registered action" in result["verified"]
-    assert {"move", "click", "scroll", "hotkey"} <= {
+    assert {"move", "click", "scroll", "hotkey", "edit_text"} <= {
         event[0] for event in result["backend_events"]
     }

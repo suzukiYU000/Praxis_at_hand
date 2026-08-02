@@ -52,6 +52,14 @@ def build_default_config() -> AppConfig:
                 ],
             ),
             Workspace(
+                id="workspace_keyboard",
+                name="キーボード",
+                icon="keyboard",
+                components=[
+                    Component(id="component_keyboard", type="keyboard", label="キーボード", size="full"),
+                ],
+            ),
+            Workspace(
                 id="workspace_windows",
                 name="ウィンドウ",
                 icon="macwindow.on.rectangle",

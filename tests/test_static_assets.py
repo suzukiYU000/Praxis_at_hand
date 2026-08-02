@@ -56,10 +56,10 @@ def test_mobile_boot_does_not_depend_on_haptics_loading() -> None:
     assert "unavailableHaptics" in mobile
     assert "PraxisHaptics?.haptics" in mobile
     assert "/static/boot.js?v=9" in template
-    assert "/static/mobile.css?v=17" in template
-    assert "/static/mobile.js?v=34" in template
+    assert "/static/mobile.css?v=19" in template
+    assert "/static/mobile.js?v=38" in template
     assert "/static/haptics.js?v=15" in template
-    assert 'defer src="/static/mobile.js?v=34"' in template
+    assert 'defer src="/static/mobile.js?v=38"' in template
     assert 'history.replaceState(null, "", "/mobile")' in mobile
     assert "await resume(null)" in mobile
 
@@ -116,8 +116,8 @@ def test_trackpad_can_rotate_and_fill_the_viewport() -> None:
     assert "ensureLocalScriptAction" in admin
     assert "revertChanges" in admin
     assert 'id="revertButton"' in admin_template
-    assert "/static/admin.css?v=15" in admin_template
-    assert "/static/admin.js?v=17" in admin_template
+    assert "/static/admin.css?v=16" in admin_template
+    assert "/static/admin.js?v=18" in admin_template
     assert 'name="praxis-admin-token"' in admin_template
     assert 'headers.set("X-Praxis-Admin-Token", adminToken)' in admin
     assert 'id="openShareFolderButton"' in admin_template
@@ -145,6 +145,45 @@ def test_trackpad_can_rotate_and_fill_the_viewport() -> None:
     assert "visualRotation -= 90" in mobile
     assert 'brand.style.setProperty("--trackpad-brand-rotation"' in mobile
     assert "rotate(var(--trackpad-brand-rotation, 0deg))" in mobile_css
+
+
+def test_keyboard_uses_native_mobile_input_and_stays_above_the_soft_keyboard() -> None:
+    mobile = (STATIC / "mobile.js").read_text(encoding="utf-8")
+    mobile_css = (STATIC / "mobile.css").read_text(encoding="utf-8")
+    admin = (STATIC / "admin.js").read_text(encoding="utf-8")
+    template = (ROOT / "src" / "praxis" / "templates" / "mobile.html").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'case "keyboard": return renderKeyboard(component)' in mobile
+    assert 'type: "keyboard_edit"' in mobile
+    assert 'type: "keyboard_activate"' in mobile
+    assert 'case "keyboard_value"' in mobile
+    assert 'case "keyboard_reset"' in mobile
+    assert 'autocomplete="on"' in mobile
+    assert 'autocorrect="on"' in mobile
+    assert 'spellcheck="true"' in mobile
+    assert 'hasPermission("clipboard.write")' in mobile
+    assert "keyboardTailEdit" in mobile
+    assert 'input.addEventListener("compositionstart"' in mobile
+    assert 'input.addEventListener("compositionend"' in mobile
+    assert "if (input._composing || event?.isComposing)" in mobile
+    assert 'status.textContent = "変換中"' in mobile
+    assert 'status.textContent = "同期中…"' in mobile
+    assert "KEYBOARD_SYNC_TIMEOUT_MS" in mobile
+    assert "KEYBOARD_EDIT_BATCH_MS" in mobile
+    assert "KEYBOARD_ACK_TIMEOUT_MS" in mobile
+    assert 'case "keyboard_edit_applied"' in mobile
+    assert "base_state_version" in mobile
+    assert 'message.source === "desktop"' in mobile
+    assert 'class="keyboard-resync"' in mobile
+    assert "resetKeyboardSession(input)" in mobile
+    assert "state.keyboardViewportWasReduced" in mobile
+    assert "window.visualViewport?.height" in mobile
+    assert ".mobile-body.keyboard-active .mobile-header" in mobile_css
+    assert "var(--app-viewport-height" in mobile_css
+    assert "interactive-widget=resizes-content" in template
+    assert '"input.keyboard": "キーボード入力"' in admin
 
 
 def test_trackpad_brand_and_background_animation_are_lightweight() -> None:

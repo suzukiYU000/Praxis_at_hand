@@ -73,6 +73,8 @@ RELOAD_RESUME_WINDOW = timedelta(hours=1)
 PAIRING_QR_TTL_SECONDS = 600
 PAIRING_SCAN_GRACE_SECONDS = 600
 ADMIN_TOKEN_HEADER = "X-Praxis-Admin-Token"
+KEYBOARD_DESKTOP_SYNC_DEBOUNCE_SECONDS = 0.18
+KEYBOARD_CAPTURE_TIMEOUT_SECONDS = 4.0
 LifecycleAction = Literal["restart", "shutdown"]
 LifecycleHandler = Callable[[LifecycleAction], None]
 
@@ -146,6 +148,7 @@ class Runtime:
     active_socket: WebSocket | None = None
     active_connection: dict[str, Any] | None = None
     active_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    active_send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     pending_haptic_tests: dict[str, asyncio.Future[dict[str, Any]]] = field(default_factory=dict)
     stream_last_seen: dict[tuple[str, str], float] = field(default_factory=dict)
     latest_stream_state: dict[str, Any] = field(default_factory=dict)
@@ -157,6 +160,12 @@ class Runtime:
     instance_id: str = field(default_factory=lambda: secrets.token_urlsafe(12))
     lifecycle_handler: LifecycleHandler | None = None
     lifecycle_action: LifecycleAction | None = None
+    event_loop: asyncio.AbstractEventLoop | None = None
+    active_keyboard_session_id: str | None = None
+    active_keyboard_component_id: str | None = None
+    active_keyboard_state_version: int = 0
+    active_keyboard_value: str | None = None
+    keyboard_refresh_task: asyncio.Task[None] | None = None
 
     @property
     def stable_host(self) -> str:
@@ -172,6 +181,16 @@ class Runtime:
             self.active_socket = None
             self.active_device_id = None
             self.active_connection = None
+            self.active_keyboard_session_id = None
+            self.active_keyboard_component_id = None
+            self.active_keyboard_state_version = 0
+            self.active_keyboard_value = None
+            refresh_task = self.keyboard_refresh_task
+            self.keyboard_refresh_task = None
+        if refresh_task:
+            refresh_task.cancel()
+        if self.actions:
+            self.actions.cancel_active_text_edit()
         if socket:
             try:
                 await socket.close(code=code, reason=reason)
@@ -449,9 +468,23 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        runtime.event_loop = asyncio.get_running_loop()
+
+        def desktop_activity(reason: str) -> None:
+            loop = runtime.event_loop
+            if loop and not loop.is_closed():
+                loop.call_soon_threadsafe(
+                    lambda: asyncio.create_task(
+                        _handle_desktop_keyboard_activity(runtime, reason)
+                    )
+                )
+
+        runtime.input_backend.start_activity_monitor(desktop_activity)  # type: ignore[union-attr]
         if runtime.mdns_advertiser:
             runtime.mdns_status = await asyncio.to_thread(runtime.mdns_advertiser.start)
         yield
+        runtime.input_backend.stop_activity_monitor()  # type: ignore[union-attr]
+        runtime.event_loop = None
         await runtime.disconnect_active(code=1001, reason="Server shutdown")
         if runtime.actions:
             runtime.actions.stop()
@@ -935,6 +968,15 @@ def create_app(
             runtime.active_socket = websocket
             runtime.active_device_id = device.id
             runtime.active_connection = _describe_websocket_connection(websocket)
+            runtime.active_keyboard_session_id = None
+            runtime.active_keyboard_component_id = None
+            runtime.active_keyboard_state_version = 0
+            runtime.active_keyboard_value = None
+            refresh_task = runtime.keyboard_refresh_task
+            runtime.keyboard_refresh_task = None
+        if refresh_task:
+            refresh_task.cancel()
+        runtime.actions.cancel_active_text_edit()  # type: ignore[union-attr]
         if old_socket and old_socket is not websocket:
             try:
                 await old_socket.close(code=4001, reason="Reconnected")
@@ -958,6 +1000,20 @@ def create_app(
                     runtime.active_socket = None
                     runtime.active_device_id = None
                     runtime.active_connection = None
+                    runtime.active_keyboard_session_id = None
+                    runtime.active_keyboard_component_id = None
+                    runtime.active_keyboard_state_version = 0
+                    runtime.active_keyboard_value = None
+                    refresh_task = runtime.keyboard_refresh_task
+                    runtime.keyboard_refresh_task = None
+                    cleared_keyboard = True
+                else:
+                    refresh_task = None
+                    cleared_keyboard = False
+            if refresh_task:
+                refresh_task.cancel()
+            if cleared_keyboard:
+                runtime.actions.cancel_active_text_edit()  # type: ignore[union-attr]
             runtime.input_backend.release_all()  # type: ignore[union-attr]
 
     return app
@@ -1073,12 +1129,115 @@ def build_admin_payload(runtime: Runtime) -> dict[str, Any]:
 
 
 async def _send_active(runtime: Runtime, message: dict[str, Any]) -> None:
-    socket = runtime.active_socket
-    if socket:
-        try:
-            await socket.send_json(message)
-        except Exception:
-            pass
+    async with runtime.active_send_lock:
+        socket = runtime.active_socket
+        if socket:
+            try:
+                await socket.send_json(message)
+            except Exception:
+                pass
+
+
+def _cancel_keyboard_refresh(runtime: Runtime) -> None:
+    refresh_task = runtime.keyboard_refresh_task
+    runtime.keyboard_refresh_task = None
+    if refresh_task and refresh_task is not asyncio.current_task():
+        refresh_task.cancel()
+
+
+async def _reset_active_keyboard(
+    runtime: Runtime,
+    reason: str,
+    *,
+    expected_session_id: str | None = None,
+) -> None:
+    session_id = runtime.active_keyboard_session_id
+    if not session_id or (
+        expected_session_id is not None and session_id != expected_session_id
+    ):
+        return
+    _cancel_keyboard_refresh(runtime)
+    runtime.active_keyboard_session_id = None
+    runtime.active_keyboard_component_id = None
+    runtime.active_keyboard_state_version = 0
+    runtime.active_keyboard_value = None
+    runtime.actions.cancel_active_text_edit()  # type: ignore[union-attr]
+    await _send_active(
+        runtime,
+        {
+            "type": "keyboard_reset",
+            "session_id": session_id,
+            "reason": reason,
+        },
+    )
+
+
+async def _refresh_active_keyboard(runtime: Runtime) -> None:
+    session_id: str | None = None
+    try:
+        # Wait for the desktop application (and an IME, if present) to apply
+        # the physical key before copying the field's resulting value.
+        await asyncio.sleep(KEYBOARD_DESKTOP_SYNC_DEBOUNCE_SECONDS)
+        session_id = runtime.active_keyboard_session_id
+        component_id = runtime.active_keyboard_component_id
+        state_version = runtime.active_keyboard_state_version
+        if not session_id or not component_id:
+            return
+        text = await asyncio.wait_for(
+            runtime.actions.capture_active_text(),  # type: ignore[union-attr]
+            timeout=KEYBOARD_CAPTURE_TIMEOUT_SECONDS,
+        )
+        is_current = (
+            runtime.active_keyboard_session_id == session_id
+            and runtime.active_keyboard_component_id == component_id
+            and runtime.active_keyboard_state_version == state_version
+        )
+        if not is_current:
+            return
+        if len(text) > 20_000:
+            await _reset_active_keyboard(
+                runtime,
+                "too_large",
+                expected_session_id=session_id,
+            )
+            return
+        runtime.active_keyboard_value = text
+        await _send_active(
+            runtime,
+            {
+                "type": "keyboard_value",
+                "session_id": session_id,
+                "text": text,
+                "source": "desktop",
+                "state_version": state_version,
+            },
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        if session_id:
+            await _reset_active_keyboard(
+                runtime,
+                "sync_failed",
+                expected_session_id=session_id,
+            )
+    finally:
+        if runtime.keyboard_refresh_task is asyncio.current_task():
+            runtime.keyboard_refresh_task = None
+
+
+async def _handle_desktop_keyboard_activity(runtime: Runtime, reason: str) -> None:
+    if reason != "text_key":
+        await _reset_active_keyboard(runtime, reason)
+        return
+    if not runtime.active_keyboard_session_id:
+        return
+    # Invalidate edits created from the phone's previous view immediately.
+    # The debounced capture publishes the resulting desktop value at this version.
+    runtime.actions.cancel_active_text_edit()  # type: ignore[union-attr]
+    runtime.active_keyboard_state_version += 1
+    _cancel_keyboard_refresh(runtime)
+    runtime.keyboard_refresh_task = asyncio.create_task(_refresh_active_keyboard(runtime))
 
 
 def _permission(device: Device, permission: Permission) -> bool:
@@ -1148,6 +1307,181 @@ async def handle_mobile_message(
         variables = message.get("variables") if isinstance(message.get("variables"), dict) else {}
         result = await runtime.actions.execute(preset, request_id=request_id, value=value, variables=variables)  # type: ignore[union-attr]
         await websocket.send_json({"type": "action_result", "result": result.model_dump(mode="json")})
+        return False
+
+    if kind == "keyboard_activate":
+        if not _permission(device, Permission.INPUT_KEYBOARD):
+            await websocket.send_json({"type": "error", "request_id": request_id, "message": "キーボード入力権限がありません。"})
+            return False
+        if not _permission(device, Permission.CLIPBOARD_READ):
+            await websocket.send_json({"type": "error", "request_id": request_id, "message": "PC入力欄の同期にはクリップボード読取権限が必要です。"})
+            return False
+        if not _permission(device, Permission.CLIPBOARD_WRITE):
+            await websocket.send_json({"type": "error", "request_id": request_id, "message": "PC入力欄の同期にはクリップボード書込権限が必要です。"})
+            return False
+        if not runtime.capabilities.get("keyboard_input", {}).get("supported"):
+            await websocket.send_json({"type": "error", "request_id": request_id, "message": "このPCではキーボード入力を利用できません。"})
+            return False
+        if not runtime.capabilities.get("clipboard", {}).get("supported"):
+            reason = runtime.capabilities.get("clipboard", {}).get("reason") or "PCのクリップボードを利用できません。"
+            await websocket.send_json({"type": "error", "request_id": request_id, "message": f"PC入力欄を同期できません: {reason}"})
+            return False
+        component_id = str(message.get("component_id", ""))
+        component = _component_for_device(config, device, component_id)
+        if not component or component.type != "keyboard":
+            await websocket.send_json({"type": "error", "request_id": request_id, "message": "キーボード部品がこの端末に割り当てられていません。"})
+            return False
+        session_id = str(message.get("session_id", ""))[:120]
+        if not session_id:
+            await websocket.send_json({"type": "error", "request_id": request_id, "message": "キーボード同期セッションがありません。"})
+            return False
+        runtime.active_keyboard_session_id = session_id
+        runtime.active_keyboard_component_id = component.id
+        runtime.active_keyboard_state_version = 0
+        runtime.active_keyboard_value = None
+        runtime.actions.cancel_active_text_edit()  # type: ignore[union-attr]
+        _cancel_keyboard_refresh(runtime)
+        activation_version = runtime.active_keyboard_state_version
+        try:
+            text = await asyncio.wait_for(
+                runtime.actions.capture_active_text(),  # type: ignore[union-attr]
+                timeout=KEYBOARD_CAPTURE_TIMEOUT_SECONDS,
+            )
+            if len(text) > 20_000:
+                raise RuntimeError("PC入力欄が20,000文字を超えているため同期できません。")
+            if (
+                runtime.active_keyboard_session_id == session_id
+                and runtime.active_keyboard_state_version == activation_version
+            ):
+                runtime.active_keyboard_value = text
+                await _send_active(
+                    runtime,
+                    {
+                        "type": "keyboard_value",
+                        "request_id": request_id,
+                        "session_id": session_id,
+                        "text": text,
+                        "source": "activation",
+                        "state_version": activation_version,
+                    },
+                )
+        except Exception as exc:
+            if runtime.active_keyboard_session_id == session_id:
+                runtime.active_keyboard_session_id = None
+                runtime.active_keyboard_component_id = None
+                runtime.active_keyboard_state_version = 0
+                runtime.active_keyboard_value = None
+            await websocket.send_json({"type": "error", "request_id": request_id, "message": f"PC入力欄を同期できません: {exc}"})
+        return False
+
+    if kind == "keyboard_deactivate":
+        session_id = str(message.get("session_id", ""))
+        if runtime.active_keyboard_session_id == session_id:
+            _cancel_keyboard_refresh(runtime)
+            runtime.active_keyboard_session_id = None
+            runtime.active_keyboard_component_id = None
+            runtime.active_keyboard_state_version = 0
+            runtime.active_keyboard_value = None
+            runtime.actions.cancel_active_text_edit()  # type: ignore[union-attr]
+        return False
+
+    if kind == "keyboard_edit":
+        if not _permission(device, Permission.INPUT_KEYBOARD):
+            await websocket.send_json({"type": "error", "request_id": request_id, "message": "キーボード入力権限がありません。"})
+            return False
+        if not _permission(device, Permission.CLIPBOARD_WRITE):
+            await websocket.send_json({"type": "error", "request_id": request_id, "message": "キーボード入力にはクリップボード書込権限が必要です。"})
+            return False
+        if not runtime.capabilities.get("keyboard_input", {}).get("supported"):
+            await websocket.send_json({"type": "error", "request_id": request_id, "message": "このPCではキーボード入力を利用できません。"})
+            return False
+        component_id = str(message.get("component_id", ""))
+        component = _component_for_device(config, device, component_id)
+        if not component or component.type != "keyboard":
+            await websocket.send_json({"type": "error", "request_id": request_id, "message": "キーボード部品がこの端末に割り当てられていません。"})
+            return False
+        session_id = str(message.get("session_id", ""))
+        if (
+            runtime.active_keyboard_session_id != session_id
+            or runtime.active_keyboard_component_id != component.id
+        ):
+            await websocket.send_json({"type": "keyboard_reset", "session_id": session_id, "reason": "inactive"})
+            return False
+        delete_raw = message.get("delete_before", 0)
+        text_raw = message.get("text", "")
+        if (
+            not isinstance(delete_raw, int)
+            or isinstance(delete_raw, bool)
+            or not 0 <= delete_raw <= 20_000
+            or not isinstance(text_raw, str)
+            or len(text_raw) > 20_000
+        ):
+            await _reset_active_keyboard(
+                runtime,
+                "invalid_edit",
+                expected_session_id=session_id,
+            )
+            return False
+        delete_before = delete_raw
+        text = text_raw
+        retained_text = message.get("retained_text")
+        removed_text = message.get("removed_text")
+        base_version_raw = message.get("base_state_version")
+        next_version_raw = message.get("state_version")
+        if (
+            not isinstance(retained_text, str)
+            or not isinstance(removed_text, str)
+            or len(retained_text) + len(text) > 20_000
+            or runtime.active_keyboard_value != retained_text + removed_text
+        ):
+            await _reset_active_keyboard(
+                runtime,
+                "invalid_edit",
+                expected_session_id=session_id,
+            )
+            return False
+        if (
+            not isinstance(base_version_raw, int)
+            or isinstance(base_version_raw, bool)
+            or not isinstance(next_version_raw, int)
+            or isinstance(next_version_raw, bool)
+            or base_version_raw < 0
+            or next_version_raw != base_version_raw + 1
+            or base_version_raw != runtime.active_keyboard_state_version
+        ):
+            await _reset_active_keyboard(
+                runtime,
+                "conflict",
+                expected_session_id=session_id,
+            )
+            return False
+        runtime.active_keyboard_state_version = next_version_raw
+        if delete_before or text:
+            try:
+                await runtime.actions.edit_active_text(delete_before, text)  # type: ignore[union-attr]
+            except Exception as exc:
+                await _reset_active_keyboard(
+                    runtime,
+                    "edit_failed",
+                    expected_session_id=session_id,
+                )
+                await websocket.send_json({"type": "error", "request_id": request_id, "message": f"キーボード入力を送信できません: {exc}"})
+                return False
+        if (
+            runtime.active_keyboard_session_id == session_id
+            and runtime.active_keyboard_state_version == next_version_raw
+        ):
+            runtime.active_keyboard_value = retained_text + text
+        if runtime.active_keyboard_session_id == session_id:
+            await _send_active(
+                runtime,
+                {
+                    "type": "keyboard_edit_applied",
+                    "request_id": request_id,
+                    "session_id": session_id,
+                    "state_version": next_version_raw,
+                },
+            )
         return False
 
     if kind.startswith("pointer_") or kind == "scroll":

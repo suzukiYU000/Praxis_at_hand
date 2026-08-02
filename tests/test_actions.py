@@ -454,3 +454,109 @@ def test_tk_clipboard_backend_is_used(
     runner.stop()
     assert backend is not None
     assert backend.stopped is True
+
+
+@pytest.mark.asyncio
+async def test_active_text_capture_preserves_clipboard_and_collapses_selection(
+    runner: ActionRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clipboard = {"text": "original clipboard"}
+    hotkeys: list[tuple[str, ...]] = []
+    runner.capabilities["clipboard"] = {"supported": True}
+
+    monkeypatch.setattr(runner, "get_pc_clipboard", lambda: clipboard["text"])
+    monkeypatch.setattr(
+        runner,
+        "set_pc_clipboard",
+        lambda text: clipboard.__setitem__("text", text),
+    )
+
+    def hotkey(*keys: str) -> None:
+        hotkeys.append(keys)
+        if keys[-1] == "c":
+            clipboard["text"] = "focused field"
+
+    monkeypatch.setattr(runner.input, "hotkey", hotkey)
+
+    assert await runner.capture_active_text() == "focused field"
+    assert clipboard["text"] == "original clipboard"
+    assert hotkeys == [("ctrl", "a"), ("ctrl", "c"), ("right",)]
+
+
+@pytest.mark.asyncio
+async def test_active_text_capture_stops_when_focus_changes(
+    runner: ActionRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clipboard = {"text": "original clipboard"}
+    hotkeys: list[tuple[str, ...]] = []
+    runner.capabilities["clipboard"] = {"supported": True}
+    monkeypatch.setattr(runner, "get_pc_clipboard", lambda: clipboard["text"])
+    monkeypatch.setattr(
+        runner,
+        "set_pc_clipboard",
+        lambda text: clipboard.__setitem__("text", text),
+    )
+
+    def hotkey(*keys: str) -> None:
+        hotkeys.append(keys)
+        runner.cancel_active_text_edit()
+
+    monkeypatch.setattr(runner.input, "hotkey", hotkey)
+
+    with pytest.raises(RuntimeError, match="入力先が変わった"):
+        await runner.capture_active_text()
+
+    assert hotkeys == [("ctrl", "a")]
+    assert clipboard["text"] == "original clipboard"
+
+
+@pytest.mark.asyncio
+async def test_active_text_edit_pastes_unicode_and_preserves_clipboard(
+    runner: ActionRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clipboard = {"text": "original clipboard"}
+    runner.capabilities["clipboard"] = {"supported": True}
+    monkeypatch.setattr(runner, "get_pc_clipboard", lambda: clipboard["text"])
+    monkeypatch.setattr(
+        runner,
+        "set_pc_clipboard",
+        lambda text: clipboard.__setitem__("text", text),
+    )
+    monkeypatch.setattr(actions_module.time, "sleep", lambda _seconds: None)
+
+    await runner.edit_active_text(4, "ああ\n変換")
+
+    assert runner.input.events == [
+        ("edit_text", 4, ""),
+        ("hotkey", "ctrl", "v"),
+        ("hotkey", "enter"),
+        ("hotkey", "ctrl", "v"),
+    ]
+    assert clipboard["text"] == "original clipboard"
+
+
+@pytest.mark.asyncio
+async def test_active_text_edit_stops_before_paste_when_focus_changes(
+    runner: ActionRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clipboard = {"text": "original clipboard"}
+    hotkeys: list[tuple[str, ...]] = []
+    runner.capabilities["clipboard"] = {"supported": True}
+    monkeypatch.setattr(runner, "get_pc_clipboard", lambda: clipboard["text"])
+    monkeypatch.setattr(
+        runner,
+        "set_pc_clipboard",
+        lambda text: clipboard.__setitem__("text", text),
+    )
+    monkeypatch.setattr(
+        runner.input,
+        "edit_text",
+        lambda _delete, _text: runner.cancel_active_text_edit(),
+    )
+    monkeypatch.setattr(runner.input, "hotkey", lambda *keys: hotkeys.append(keys))
+
+    with pytest.raises(RuntimeError, match="入力先が変わった"):
+        await runner.edit_active_text(1, "貼り付けない")
+
+    assert hotkeys == []
+    assert clipboard["text"] == "original clipboard"

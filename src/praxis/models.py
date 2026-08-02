@@ -20,6 +20,7 @@ def new_id(prefix: str) -> str:
 class Permission(str, Enum):
     ACTION_EXECUTE = "action.execute"
     INPUT_POINTER = "input.pointer"
+    INPUT_KEYBOARD = "input.keyboard"
     CLIPBOARD_READ = "clipboard.read"
     CLIPBOARD_WRITE = "clipboard.write"
     FILE_UPLOAD = "file.upload"
@@ -31,6 +32,7 @@ class Permission(str, Enum):
 DEFAULT_PERMISSIONS = [
     Permission.ACTION_EXECUTE,
     Permission.INPUT_POINTER,
+    Permission.INPUT_KEYBOARD,
     Permission.CLIPBOARD_READ,
     Permission.CLIPBOARD_WRITE,
     Permission.FILE_UPLOAD,
@@ -87,6 +89,7 @@ class ActionPreset(BaseModel):
 ComponentType = Literal[
     "button",
     "touchpad",
+    "keyboard",
     "slider",
     "dial",
     "transfer",
@@ -131,6 +134,8 @@ class Component(BaseModel):
             if rotation not in {0, 90, 180, 270}:
                 raise ValueError("touchpad rotation_degrees must be 0, 90, 180, or 270")
             self.config["rotation_degrees"] = rotation
+        if self.type == "keyboard":
+            self.config.setdefault("placeholder", "PCの入力欄を選択してから、ここに入力")
         if self.type in {"slider", "dial"}:
             minimum = float(self.config.setdefault("min", 0.0))
             maximum = float(self.config.setdefault("max", 100.0))
@@ -179,7 +184,7 @@ class Profile(BaseModel):
 
 
 class AppConfig(BaseModel):
-    schema_version: int = 1
+    schema_version: int = 2
     server: ServerSettings = Field(default_factory=ServerSettings)
     devices: list[Device] = Field(default_factory=list)
     action_presets: list[ActionPreset] = Field(default_factory=list)

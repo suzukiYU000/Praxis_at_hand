@@ -20,6 +20,7 @@ const adminToken = document.querySelector('meta[name="praxis-admin-token"]')?.co
 const permissionLabels = {
   "action.execute": "登録済みアクションを実行",
   "input.pointer": "マウス／トラックパッド入力",
+  "input.keyboard": "キーボード入力",
   "clipboard.read": "PCクリップボードを読む",
   "clipboard.write": "PCクリップボードへ書く",
   "file.upload": "端末からPCへファイル送信",
@@ -31,6 +32,7 @@ const permissionLabels = {
 const componentLabels = {
   button: "ボタン",
   touchpad: "トラックパッド",
+  keyboard: "キーボード",
   slider: "スライダー",
   dial: "ダイヤル",
   transfer: "クリップボード／ファイル",
@@ -63,6 +65,7 @@ const componentParameterHelp = {
   "touchpad.rotation_degrees": "スマートフォンの持ち方に合わせて、指の移動方向とPCポインターの方向を回転します。",
   "touchpad.tap_to_click": "1本指の短いタップをPCの左クリックとして送信します。",
   "touchpad.two_finger_tap_right_click": "2本指の短いタップをPCの右クリックとして送信します。",
+  "keyboard.placeholder": "スマートフォンのキーボード入力欄が空のときに表示する案内文です。",
   "joystick.output": "ジョイスティック値で直接ポインターを動かすか、値を登録済みスクリプトへ送るかを選びます。",
   "joystick.deadzone": "中央付近で入力を0として扱う範囲です。大きくすると指を離した際の微小な揺れを抑えます。",
   "joystick.rate_hz": "ジョイスティックの値を1秒あたり何回PCへ送るかを指定します。",
@@ -92,7 +95,7 @@ const builtInIcons = [
   ["lock", "ロック"], ["rectangle.on.rectangle", "アプリ"], ["arrow.left", "左"],
   ["arrow.right", "右"], ["hand.point.up.left", "ポインター"],
   ["slider.horizontal.3", "コントロール"], ["arrow.left.arrow.right", "受け渡し"],
-  ["gyroscope", "センサー"], ["dial.medium", "ダイヤル"],
+  ["gyroscope", "センサー"], ["dial.medium", "ダイヤル"], ["keyboard", "キーボード"],
   ["terminal", "ターミナル"],
 ];
 
@@ -101,7 +104,7 @@ const iconGlyphs = {
   "speaker.wave.2": "◕", "speaker.wave.3": "+", "record.circle": "●", lock: "▣",
   "rectangle.on.rectangle": "▱", "arrow.left": "←", "arrow.right": "→",
   "hand.point.up.left": "⌁", "slider.horizontal.3": "≡", "arrow.left.arrow.right": "↔",
-  gyroscope: "◉", "dial.medium": "◌",
+  gyroscope: "◉", "dial.medium": "◌", keyboard: "⌨",
   terminal: "›_",
 };
 
@@ -946,6 +949,9 @@ function renderComponentFields(config = {}) {
     add("inertia_ms", "途切れ時の慣性時間（ms、0で無効）", "number", config.inertia_ms ?? 96);
     add("rotation_degrees", "操作方向", "select", String(config.rotation_degrees ?? 0), [{ value: "0", label: "0°（標準）" }, { value: "90", label: "90°（時計回り）" }, { value: "180", label: "180°" }, { value: "270", label: "270°（反時計回り）" }]);
     add("tap_to_click", "タップで左クリック", "boolean", config.tap_to_click ?? true); add("two_finger_tap_right_click", "2本指タップで右クリック", "boolean", config.two_finger_tap_right_click ?? true);
+  }
+  if (type === "keyboard") {
+    add("placeholder", "入力欄の案内文", "text", config.placeholder || "PCの入力欄を選択してから、ここに入力");
   }
   if (type === "joystick") {
     add("output", "出力先", "select", config.output || "pointer", [{ value: "pointer", label: "マウスポインター" }, { value: "stream", label: "値／スクリプト" }]);

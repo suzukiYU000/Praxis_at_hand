@@ -103,6 +103,7 @@ class ActionRunner:
         self._state: dict[str, Any] = {}
         self._action_lock = asyncio.Lock()
         self._tk_clipboard: TkClipboard | None = None
+        self._active_text_edit_generation = 0
 
     def preset_support(self, preset: ActionPreset) -> dict[str, Any]:
         entry = CATALOG_BY_TYPE.get(preset.action_type)
@@ -442,6 +443,118 @@ class ActionRunner:
             self._tk_clipboard_backend().set_text(text)
             return
         pyperclip.copy(text)
+
+    async def capture_active_text(self) -> str:
+        """Copy the focused desktop text control while preserving the clipboard."""
+        async with self._action_lock:
+            generation = self._active_text_edit_generation
+            return await asyncio.to_thread(self._capture_active_text, generation)
+
+    async def edit_active_text(self, delete_before: int, text: str) -> None:
+        """Edit the focused control without reinterpreting Unicode as key positions."""
+        async with self._action_lock:
+            generation = self._active_text_edit_generation
+            await asyncio.to_thread(
+                self._edit_active_text,
+                delete_before,
+                text,
+                generation,
+            )
+
+    def cancel_active_text_edit(self) -> None:
+        """Prevent an in-flight edit from continuing after the focus target changed."""
+        self._active_text_edit_generation += 1
+
+    def _ensure_active_text_edit(self, generation: int) -> None:
+        if generation != self._active_text_edit_generation:
+            raise RuntimeError("PC側の入力先が変わったため、入力を中止しました。")
+
+    def _edit_active_text(self, delete_before: int, text: str, generation: int) -> None:
+        self._ensure_clipboard()
+        original = self.get_pc_clipboard()
+
+        # Backspace is layout-independent. Ordinary text is pasted so Japanese
+        # and other Unicode input is not remapped by the desktop keyboard layout.
+        self._ensure_active_text_edit(generation)
+        self.input.edit_text(max(0, delete_before), "")
+        if not text:
+            return
+
+        modifier = "cmd" if self.system == "darwin" else "ctrl"
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        chunk: list[str] = []
+
+        def paste_chunk() -> None:
+            if not chunk:
+                return
+            self._ensure_active_text_edit(generation)
+            self.set_pc_clipboard("".join(chunk))
+            self._ensure_active_text_edit(generation)
+            self.input.hotkey(modifier, "v")
+            # Some desktop toolkits request clipboard contents just after the
+            # key event instead of synchronously inside it.
+            time.sleep(0.05)
+            chunk.clear()
+
+        try:
+            for char in normalized:
+                if char not in {"\n", "\t"}:
+                    chunk.append(char)
+                    continue
+                paste_chunk()
+                self._ensure_active_text_edit(generation)
+                self.input.hotkey("enter" if char == "\n" else "tab")
+            paste_chunk()
+        finally:
+            self._restore_pc_clipboard(original)
+
+    def _capture_active_text(self, generation: int) -> str:
+        self._ensure_clipboard()
+        original = self.get_pc_clipboard()
+        sentinel = f"__PRAXIS_ACTIVE_TEXT_{time.monotonic_ns()}__"
+        modifier = "cmd" if self.system == "darwin" else "ctrl"
+        selected = False
+        try:
+            self._ensure_active_text_edit(generation)
+            self.set_pc_clipboard(sentinel)
+            self._ensure_active_text_edit(generation)
+            self.input.hotkey(modifier, "a")
+            selected = True
+            self._ensure_active_text_edit(generation)
+            self.input.hotkey(modifier, "c")
+            deadline = time.monotonic() + 0.35
+            while time.monotonic() < deadline:
+                self._ensure_active_text_edit(generation)
+                try:
+                    captured = self.get_pc_clipboard()
+                except Exception:
+                    captured = sentinel
+                if captured != sentinel:
+                    return captured
+                time.sleep(0.015)
+            # Copying an empty text control commonly leaves the clipboard
+            # unchanged. Treat that as an empty field so new text can still be
+            # entered; the user explicitly selected the target before syncing.
+            return ""
+        finally:
+            if selected and generation == self._active_text_edit_generation:
+                try:
+                    self.input.hotkey("right")
+                except Exception:
+                    pass
+            self._restore_pc_clipboard(original)
+
+    def _restore_pc_clipboard(self, text: str) -> None:
+        last_error: Exception | None = None
+        for attempt in range(3):
+            try:
+                self.set_pc_clipboard(text)
+                return
+            except Exception as exc:
+                last_error = exc
+                if attempt < 2:
+                    time.sleep(0.02)
+        raise RuntimeError("PCの元のクリップボード内容を復元できませんでした。") from last_error
 
     def _tk_clipboard_backend(self) -> TkClipboard:
         if self._tk_clipboard is None:

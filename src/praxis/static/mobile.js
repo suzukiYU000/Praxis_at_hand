@@ -17,6 +17,12 @@ const API_TIMEOUT_MS = 8000;
 const WS_CONNECT_TIMEOUT_MS = 8000;
 const HEARTBEAT_INTERVAL_MS = 10000;
 const HEARTBEAT_TIMEOUT_MS = 26000;
+const KEYBOARD_SYNC_TIMEOUT_MS = 5000;
+const KEYBOARD_EDIT_BATCH_MS = 32;
+const KEYBOARD_ACK_TIMEOUT_MS = 4000;
+const graphemeSegmenter = typeof Intl?.Segmenter === "function"
+  ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+  : null;
 
 const state = {
   credentials: null,
@@ -39,6 +45,11 @@ const state = {
   recordingTimer: null,
   visible: !document.hidden,
   sensorStops: new Map(),
+  activeKeyboardInput: null,
+  activeKeyboardSessionId: null,
+  activeKeyboardComponentId: null,
+  keyboardViewportBaseline: 0,
+  keyboardViewportWasReduced: false,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -56,6 +67,16 @@ const questionDialog = $("#questionDialog");
 function syncVisibleViewport() {
   const height = window.visualViewport?.height || window.innerHeight;
   document.documentElement.style.setProperty("--app-viewport-height", `${Math.round(height)}px`);
+  const input = state.activeKeyboardInput;
+  if (input && document.activeElement === input) {
+    const baseline = state.keyboardViewportBaseline || height;
+    if (height < baseline - 80) state.keyboardViewportWasReduced = true;
+    if (state.keyboardViewportWasReduced && height >= baseline - 40) {
+      resetKeyboardSession(input, { blur: true });
+      return;
+    }
+    requestAnimationFrame(() => input.scrollIntoView({ block: "nearest" }));
+  }
 }
 
 syncVisibleViewport();
@@ -357,6 +378,7 @@ function renderWorkspaceTabs() {
 
 function renderWorkspace() {
   const workspace = currentWorkspace();
+  resetKeyboardSession();
   workspaceEl.replaceChildren();
   $("#workspaceTitle").textContent = workspace?.name || "ワークスペースなし";
   if (!workspace) {
@@ -388,6 +410,7 @@ function renderComponent(component, presets) {
   switch (component.type) {
     case "button": return renderButton(component, presets.get(component.config.action_preset_id));
     case "touchpad": return renderTouchpad(component);
+    case "keyboard": return renderKeyboard(component);
     case "slider": return renderSlider(component, presets.get(component.config.action_preset_id));
     case "dial": return renderDial(component, presets.get(component.config.action_preset_id));
     case "transfer": return renderTransfer(component);
@@ -396,6 +419,276 @@ function renderComponent(component, presets) {
     case "feedback": return renderFeedback(component);
     default: return null;
   }
+}
+
+function splitGraphemes(value) {
+  if (graphemeSegmenter) return [...graphemeSegmenter.segment(value)].map((item) => item.segment);
+  return Array.from(value);
+}
+
+function keyboardTailEdit(previousValue, nextValue) {
+  const previous = splitGraphemes(previousValue);
+  const next = splitGraphemes(nextValue);
+  let commonPrefix = 0;
+  while (
+    commonPrefix < previous.length &&
+    commonPrefix < next.length &&
+    previous[commonPrefix] === next[commonPrefix]
+  ) commonPrefix += 1;
+  return {
+    deleteBefore: previous.length - commonPrefix,
+    text: next.slice(commonPrefix).join(""),
+    retainedText: previous.slice(0, commonPrefix).join(""),
+    removedText: previous.slice(commonPrefix).join(""),
+  };
+}
+
+function applyKeyboardTailEdit(value, edit) {
+  const graphemes = splitGraphemes(value);
+  const keep = Math.max(0, graphemes.length - edit.deleteBefore);
+  return graphemes.slice(0, keep).join("") + edit.text;
+}
+
+function resetKeyboardSession(
+  input = state.activeKeyboardInput,
+  { blur = false, notify = true } = {},
+) {
+  const sessionId = state.activeKeyboardSessionId;
+  const componentId = state.activeKeyboardComponentId;
+  state.activeKeyboardSessionId = null;
+  state.activeKeyboardComponentId = null;
+  if (notify && sessionId && state.ws?.readyState === WebSocket.OPEN) {
+    state.ws.send(JSON.stringify({
+      type: "keyboard_deactivate",
+      session_id: sessionId,
+      component_id: componentId,
+    }));
+  }
+  if (blur && input && document.activeElement === input) input.blur();
+  if (input) {
+    if (input._syncTimer) clearTimeout(input._syncTimer);
+    if (input._flushTimer) clearTimeout(input._flushTimer);
+    if (input._ackTimer) clearTimeout(input._ackTimer);
+    input._syncTimer = null;
+    input._flushTimer = null;
+    input._ackTimer = null;
+    input.value = "";
+    input._sentValue = "";
+    input._stateVersion = null;
+    input._lastAckedVersion = null;
+    input._lastSentVersion = null;
+    input._syncing = false;
+    input._pendingServerValue = null;
+    input._updateKeyboardDisplay?.();
+    const status = input.closest(".keyboard-card")?.querySelector("[data-keyboard-state]");
+    if (status) status.textContent = "待機中";
+  }
+  if (!input || state.activeKeyboardInput === input) state.activeKeyboardInput = null;
+  state.keyboardViewportBaseline = 0;
+  state.keyboardViewportWasReduced = false;
+  document.body.classList.remove("keyboard-active");
+}
+
+function renderKeyboard(component) {
+  const keyboardCapability = state.bootstrap.capabilities.keyboard_input || {};
+  const clipboardCapability = state.bootstrap.capabilities.clipboard || {};
+  const unavailableReason = !hasPermission("input.keyboard")
+    ? "キーボード入力権限がありません。"
+    : !hasPermission("clipboard.read")
+      ? "PC入力欄の同期にはクリップボード読取権限が必要です。"
+      : !hasPermission("clipboard.write")
+        ? "PC入力欄の同期にはクリップボード書込権限が必要です。"
+        : !keyboardCapability.supported
+          ? keyboardCapability.reason || "キーボード入力を利用できません。"
+          : !clipboardCapability.supported
+            ? clipboardCapability.reason || "PC入力欄を同期できません。"
+            : "";
+  if (unavailableReason) {
+    return state.bootstrap.server.hide_unsupported
+      ? null
+      : unsupportedCard(component.label, unavailableReason);
+  }
+  const card = componentCard(component.label || "キーボード");
+  card.classList.add("keyboard-card");
+  card.innerHTML += `
+    <p class="keyboard-instructions">PCの入力欄を選択してからタップしてください。端末の予測変換やスライド入力をそのまま使えます。</p>
+    <textarea class="keyboard-input" rows="5" maxlength="20000" inputmode="text" enterkeyhint="enter" autocomplete="on" autocapitalize="sentences" autocorrect="on" spellcheck="true" wrap="soft" aria-label="PCへ入力する文字" placeholder="${escapeHtml(component.config.placeholder || "PCの入力欄を選択してから、ここに入力")}"></textarea>
+    <div class="keyboard-footer">
+      <span class="keyboard-state" data-keyboard-state>待機中</span>
+      <span data-keyboard-count>0文字</span>
+      <button class="keyboard-resync" type="button">再同期</button>
+      <button class="keyboard-done" type="button">完了</button>
+    </div>`;
+  const input = card.querySelector(".keyboard-input");
+  const status = card.querySelector("[data-keyboard-state]");
+  const count = card.querySelector("[data-keyboard-count]");
+  const resync = card.querySelector(".keyboard-resync");
+  const done = card.querySelector(".keyboard-done");
+  input._sentValue = "";
+  input._composing = false;
+  input._syncing = false;
+  input._syncTimer = null;
+  input._flushTimer = null;
+  input._ackTimer = null;
+  input._stateVersion = null;
+  input._lastAckedVersion = null;
+  input._lastSentVersion = null;
+  input._pendingServerValue = null;
+  input._updateKeyboardDisplay = () => {
+    count.textContent = `${splitGraphemes(input.value).length}文字`;
+    card.classList.toggle("has-text", Boolean(input.value));
+  };
+  const startAckTimer = () => {
+    if (input._ackTimer) clearTimeout(input._ackTimer);
+    input._ackTimer = setTimeout(() => {
+      if (
+        state.activeKeyboardInput !== input
+        || input._lastAckedVersion === input._lastSentVersion
+      ) return;
+      resetKeyboardSession(input, { blur: true });
+      toast("PCへの文字反映を確認できなかったため、同期をリセットしました。", true);
+    }, KEYBOARD_ACK_TIMEOUT_MS);
+  };
+  const flushValue = () => {
+    if (input._flushTimer) clearTimeout(input._flushTimer);
+    input._flushTimer = null;
+    if (
+      input._composing
+      || input._syncing
+      || !Number.isInteger(input._stateVersion)
+      || state.activeKeyboardInput !== input
+      || !state.activeKeyboardSessionId
+    ) return;
+    const nextValue = input.value;
+    const edit = keyboardTailEdit(input._sentValue, nextValue);
+    if (!edit.deleteBefore && !edit.text) return;
+    const baseVersion = input._stateVersion;
+    const nextVersion = baseVersion + 1;
+    const sent = send({
+      type: "keyboard_edit",
+      request_id: uid("keyboard_edit"),
+      session_id: state.activeKeyboardSessionId,
+      component_id: component.id,
+      base_state_version: baseVersion,
+      state_version: nextVersion,
+      delete_before: edit.deleteBefore,
+      text: edit.text,
+      retained_text: edit.retainedText,
+      removed_text: edit.removedText,
+    });
+    if (sent) {
+      input._sentValue = nextValue;
+      input._stateVersion = nextVersion;
+      input._lastSentVersion = nextVersion;
+      status.textContent = "PCへ反映中…";
+      startAckTimer();
+    }
+  };
+  const syncValue = (event = null, { immediate = false } = {}) => {
+    input._updateKeyboardDisplay();
+    // Injecting every provisional IME candidate makes the desktop race a
+    // sequence of Backspaces. Keep composition realtime on the phone, then
+    // send the finalized candidate once composition has ended.
+    if (input._composing || event?.isComposing) {
+      status.textContent = "変換中";
+      return;
+    }
+    if (input._syncing) {
+      status.textContent = "同期中…";
+      return;
+    }
+    status.textContent = "入力中";
+    if (input._flushTimer) clearTimeout(input._flushTimer);
+    if (immediate) {
+      flushValue();
+    } else {
+      input._flushTimer = setTimeout(flushValue, KEYBOARD_EDIT_BATCH_MS);
+    }
+  };
+  input._syncKeyboardValue = syncValue;
+  input._flushKeyboardValue = flushValue;
+  const requestSync = () => {
+    const sessionId = uid("keyboard_session");
+    if (input._syncTimer) clearTimeout(input._syncTimer);
+    if (input._flushTimer) clearTimeout(input._flushTimer);
+    if (input._ackTimer) clearTimeout(input._ackTimer);
+    input._flushTimer = null;
+    input._ackTimer = null;
+    state.activeKeyboardSessionId = sessionId;
+    state.activeKeyboardComponentId = component.id;
+    input._syncing = true;
+    input._stateVersion = null;
+    input._lastAckedVersion = null;
+    input._lastSentVersion = null;
+    input._pendingServerValue = null;
+    status.textContent = "同期中…";
+    const sent = send({
+      type: "keyboard_activate",
+      request_id: uid("keyboard_sync"),
+      session_id: sessionId,
+      component_id: component.id,
+    });
+    if (!sent) {
+      resetKeyboardSession(input, { blur: true, notify: false });
+      return;
+    }
+    input._syncTimer = setTimeout(() => {
+      if (
+        state.activeKeyboardSessionId !== sessionId
+        || !input._syncing
+      ) return;
+      resetKeyboardSession(input, { blur: true });
+      toast("PC入力欄の同期がタイムアウトしました。入力欄を選び直してください。", true);
+    }, KEYBOARD_SYNC_TIMEOUT_MS);
+  };
+  input.addEventListener("focus", () => {
+    if (state.activeKeyboardInput && state.activeKeyboardInput !== input) {
+      resetKeyboardSession(state.activeKeyboardInput);
+    }
+    state.activeKeyboardInput = input;
+    state.keyboardViewportBaseline = window.visualViewport?.height || window.innerHeight;
+    state.keyboardViewportWasReduced = false;
+    document.body.classList.add("keyboard-active");
+    requestSync();
+    requestAnimationFrame(() => input.scrollIntoView({ block: "nearest" }));
+  });
+  input.addEventListener("input", syncValue);
+  input.addEventListener("compositionstart", () => {
+    input._composing = true;
+    status.textContent = "変換中";
+    input._updateKeyboardDisplay();
+  });
+  input.addEventListener("compositionend", () => {
+    input._composing = false;
+    if (input._pendingServerValue !== null) {
+      const pending = input._pendingServerValue;
+      const localEdit = keyboardTailEdit(input._sentValue, input.value);
+      input.value = applyKeyboardTailEdit(pending.text, localEdit);
+      input._sentValue = pending.text;
+      input._stateVersion = pending.stateVersion;
+      input._lastAckedVersion = pending.stateVersion;
+      input._lastSentVersion = pending.stateVersion;
+      input._pendingServerValue = null;
+      input._syncing = false;
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+    syncValue(null, { immediate: true });
+  });
+  input.addEventListener("blur", () => {
+    input._flushKeyboardValue?.();
+    status.textContent = "待機中";
+    resetKeyboardSession(input);
+  });
+  resync.addEventListener("pointerdown", (event) => event.preventDefault());
+  resync.addEventListener("click", () => {
+    input.value = "";
+    input._sentValue = "";
+    input._updateKeyboardDisplay();
+    requestSync();
+  });
+  done.addEventListener("click", () => input.blur());
+  input._updateKeyboardDisplay();
+  return card;
 }
 
 function hasPermission(permission) {
@@ -1488,6 +1781,7 @@ function connectWebSocket() {
     clearInterval(state.heartbeatTimer);
     settleAllActionRequests("error");
     stopAllSensors();
+    resetKeyboardSession(undefined, { blur: true });
     if (!state.visible) return;
     if (event.code === 4409) {
       showConnection("別の端末が接続中です", "PCは同時に1台だけ接続できます。", { retry: true });
@@ -1598,6 +1892,93 @@ function handleMessage(message) {
       break;
     }
     case "action_result": handleActionResult(message.result); break;
+    case "keyboard_value": {
+      const input = state.activeKeyboardInput;
+      if (!input || message.session_id !== state.activeKeyboardSessionId) break;
+      const serverValue = String(message.text || "").replace(/\r\n?/g, "\n");
+      const stateVersion = Number(message.state_version);
+      if (!Number.isInteger(stateVersion) || stateVersion < 0) {
+        resetKeyboardSession(undefined, { blur: true });
+        toast("PCから不正な同期応答を受信したため、キーボードをリセットしました。", true);
+        break;
+      }
+      if (
+        Number.isInteger(input._lastAckedVersion)
+        && stateVersion < input._lastAckedVersion
+      ) break;
+      if (input._syncTimer) clearTimeout(input._syncTimer);
+      if (input._ackTimer) clearTimeout(input._ackTimer);
+      input._syncTimer = null;
+      input._ackTimer = null;
+      if (input._composing) {
+        // Finish the phone's IME composition first, then rebase that local tail
+        // edit onto this newer authoritative desktop value.
+        input._pendingServerValue = { text: serverValue, stateVersion };
+        input._syncing = true;
+        break;
+      }
+      const localEdit = input._syncing
+        ? keyboardTailEdit(input._sentValue, input.value)
+        : null;
+      input.value = localEdit
+        ? applyKeyboardTailEdit(serverValue, localEdit)
+        : serverValue;
+      input._sentValue = serverValue;
+      input._stateVersion = stateVersion;
+      input._lastAckedVersion = stateVersion;
+      input._lastSentVersion = stateVersion;
+      input._syncing = false;
+      input._pendingServerValue = null;
+      input.setSelectionRange(input.value.length, input.value.length);
+      input._updateKeyboardDisplay?.();
+      if (localEdit && (localEdit.deleteBefore || localEdit.text)) {
+        input._syncKeyboardValue?.(null, { immediate: true });
+      } else {
+        const status = input.closest(".keyboard-card")?.querySelector("[data-keyboard-state]");
+        if (status) status.textContent = message.source === "desktop" ? "PCから同期" : "同期済み";
+      }
+      break;
+    }
+    case "keyboard_edit_applied": {
+      const input = state.activeKeyboardInput;
+      if (!input || message.session_id !== state.activeKeyboardSessionId) break;
+      const stateVersion = Number(message.state_version);
+      if (!Number.isInteger(stateVersion) || stateVersion < 0) break;
+      if (
+        !Number.isInteger(input._lastAckedVersion)
+        || stateVersion > input._lastAckedVersion
+      ) {
+        input._lastAckedVersion = stateVersion;
+      }
+      if (
+        Number.isInteger(input._lastSentVersion)
+        && stateVersion >= input._lastSentVersion
+      ) {
+        if (input._ackTimer) clearTimeout(input._ackTimer);
+        input._ackTimer = null;
+        const status = input.closest(".keyboard-card")?.querySelector("[data-keyboard-state]");
+        if (status && !input._composing && !input._flushTimer) status.textContent = "同期済み";
+      }
+      break;
+    }
+    case "keyboard_reset": {
+      if (message.session_id !== state.activeKeyboardSessionId) break;
+      resetKeyboardSession(undefined, { blur: true, notify: false });
+      if (message.reason === "conflict") {
+        toast("PCとスマホで同時に変更されたため、安全のため同期をリセットしました。", true);
+      } else if (message.reason === "edit_failed") {
+        toast("PCへの文字反映を確認できなかったため、同期をリセットしました。", true);
+      } else if (message.reason === "invalid_edit") {
+        toast("不正な編集状態を検出したため、同期をリセットしました。", true);
+      } else if (message.reason === "sync_failed") {
+        toast("PC入力欄を再同期できなかったため、キーボードをリセットしました。", true);
+      } else if (message.reason === "too_large") {
+        toast("PC入力欄が20,000文字を超えたため、同期を終了しました。", true);
+      } else {
+        toast("PC側の入力先が変わったため、キーボードをリセットしました。");
+      }
+      break;
+    }
     case "clipboard_value": {
       const transfer = document.querySelector(".transfer-text");
       if (transfer) transfer.value = message.text;
@@ -1606,6 +1987,9 @@ function handleMessage(message) {
     }
     case "error": {
       settleActionRequest(message.request_id, "error");
+      if (String(message.request_id || "").startsWith("keyboard_")) {
+        resetKeyboardSession(undefined, { blur: true, notify: false });
+      }
       toast(message.message || "操作に失敗しました。", true);
       addFeedback(message.message || "操作に失敗しました。", "error");
       break;
@@ -1713,7 +2097,7 @@ function iconGlyph(name = "") {
     "rectangle.lefthalf.inset.filled": "◧", "rectangle.righthalf.inset.filled": "◨",
     "arrow.up.left.and.arrow.down.right": "↗", "minus.rectangle": "▱", "slider.horizontal.3": "≡",
     "arrow.left.arrow.right": "↔", gyroscope: "◉", "dial.medium": "◌", "speaker.wave.2": "◕",
-    terminal: "›_",
+    keyboard: "⌨", terminal: "›_",
   };
   return map[name] || "•";
 }
@@ -1755,12 +2139,14 @@ forgetButton.addEventListener("click", () => { clearCredentials(); location.href
 document.addEventListener("visibilitychange", () => {
   state.visible = !document.hidden;
   if (!state.visible) {
+    resetKeyboardSession(undefined, { blur: true });
     send({ type: "client_suspend" });
     state.ws?.close(1000, "suspend");
     stopAllSensors();
   } else reconnect();
 });
 addEventListener("pagehide", () => {
+  resetKeyboardSession(undefined, { blur: true });
   send({ type: "client_suspend" });
   state.ws?.close(1000, "pagehide");
 });

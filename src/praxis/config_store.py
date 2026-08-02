@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 
 from platformdirs import user_data_dir
 
-from .models import AppConfig
+from .models import AppConfig, Component, Permission, Workspace, new_id
 from .seed import build_default_config
 
 APP_NAME = "Praxis"
@@ -77,6 +77,65 @@ class ConfigStore:
                 migrated = True
             if config.server.transfer_directory == "transfers":
                 config.server.transfer_directory = "share"
+                migrated = True
+            if config.schema_version < 2:
+                desktop_profile = config.find_profile("profile_desktop")
+                has_keyboard = any(
+                    component.type == "keyboard"
+                    for profile in config.profiles
+                    for workspace in profile.workspaces
+                    for component in workspace.components
+                )
+                if desktop_profile and not has_keyboard:
+                    workspace_ids = {
+                        workspace.id
+                        for profile in config.profiles
+                        for workspace in profile.workspaces
+                    }
+                    component_ids = {
+                        component.id
+                        for profile in config.profiles
+                        for workspace in profile.workspaces
+                        for component in workspace.components
+                    }
+                    desktop_profile.workspaces.append(
+                        Workspace(
+                            id=(
+                                "workspace_keyboard"
+                                if "workspace_keyboard" not in workspace_ids
+                                else new_id("workspace")
+                            ),
+                            name="キーボード",
+                            icon="keyboard",
+                            components=[
+                                Component(
+                                    id=(
+                                        "component_keyboard"
+                                        if "component_keyboard" not in component_ids
+                                        else new_id("component")
+                                    ),
+                                    type="keyboard",
+                                    label="キーボード",
+                                    size="full",
+                                )
+                            ],
+                        )
+                    )
+                for device in config.devices:
+                    # Preserve deliberately restricted legacy devices. Devices
+                    # that already had both action and pointer input were using
+                    # the old default trust level and can receive the new input
+                    # permission during the schema upgrade.
+                    previously_trusted_for_input = {
+                        Permission.ACTION_EXECUTE,
+                        Permission.INPUT_POINTER,
+                    }.issubset(device.permissions)
+                    if (
+                        previously_trusted_for_input
+                        and Permission.INPUT_KEYBOARD not in device.permissions
+                    ):
+                        device.permissions.append(Permission.INPUT_KEYBOARD)
+                config.schema_version = 2
                 migrated = True
             if migrated:
                 self._config = config

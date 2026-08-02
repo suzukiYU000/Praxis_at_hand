@@ -20,13 +20,68 @@ def test_default_config_contains_requested_action_catalog_components() -> None:
         for workspace in profile.workspaces
         for component in workspace.components
     }
-    assert {"button", "touchpad", "slider", "dial", "transfer", "joystick", "sensor", "feedback"} <= component_types
+    assert {"button", "touchpad", "keyboard", "slider", "dial", "transfer", "joystick", "sensor", "feedback"} <= component_types
     assert len(config.profiles) >= 2
     assert config.server.local_hostname.startswith("praxis-")
     screenshot = next(
         preset for preset in config.action_presets if preset.action_type == "screenshot.take"
     )
     assert screenshot.config["save_directory"] == "share"
+
+
+def test_schema_one_config_gains_keyboard_workspace_and_permission(tmp_path: Path) -> None:
+    config = build_default_config()
+    config.schema_version = 1
+    desktop = config.find_profile("profile_desktop")
+    assert desktop is not None
+    desktop.workspaces = [item for item in desktop.workspaces if item.id != "workspace_keyboard"]
+    config.devices.append(
+        Device(
+            id="device_legacy",
+            secret_hash="deadbeef",
+            permissions=["action.execute", "input.pointer"],
+            allowed_profile_ids=[profile.id for profile in config.profiles],
+            active_profile_id="profile_desktop",
+        )
+    )
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.json").write_text(
+        json.dumps(config.model_dump(mode="json"), ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    migrated = ConfigStore(tmp_path).config
+
+    assert migrated.schema_version == 2
+    assert any(
+        component.type == "keyboard"
+        for workspace in migrated.find_profile("profile_desktop").workspaces
+        for component in workspace.components
+    )
+    assert "input.keyboard" in migrated.find_device("device_legacy").permissions
+
+
+def test_schema_one_config_does_not_expand_a_restricted_device(tmp_path: Path) -> None:
+    config = build_default_config()
+    config.schema_version = 1
+    config.devices.append(
+        Device(
+            id="device_restricted",
+            secret_hash="deadbeef",
+            permissions=[],
+            allowed_profile_ids=[profile.id for profile in config.profiles],
+            active_profile_id="profile_desktop",
+        )
+    )
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.json").write_text(
+        json.dumps(config.model_dump(mode="json"), ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    migrated = ConfigStore(tmp_path).config
+
+    assert "input.keyboard" not in migrated.find_device("device_restricted").permissions
 
 
 def test_trackpad_rotation_is_normalized_and_validated() -> None:

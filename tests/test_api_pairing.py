@@ -16,7 +16,8 @@ def test_pair_resume_and_bootstrap(client: TestClient, app) -> None:
     payload = bootstrap.json()
     assert payload["device"]["name"] == "My iPhone"
     assert payload["profiles"]
-    assert "keyboard" not in {component["type"] for profile in payload["profiles"] for workspace in profile["workspaces"] for component in workspace["components"]}
+    assert "keyboard" in {component["type"] for profile in payload["profiles"] for workspace in profile["workspaces"] for component in workspace["components"]}
+    assert "input.keyboard" in payload["device"]["permissions"]
 
     resumed = client.post(
         "/api/resume",

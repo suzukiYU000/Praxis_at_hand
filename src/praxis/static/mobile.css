@@ -56,6 +56,24 @@ html, .mobile-body { height: 100%; overflow: hidden; }
 .component-heading h2 { font-size: 1rem; margin: 0; }
 .component-heading output { font-size: .8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 
+.keyboard-card { min-height: 300px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.keyboard-card .component-heading { margin-bottom: 0; }
+.keyboard-instructions { margin: 0; font-size: .78rem; line-height: 1.45; }
+.keyboard-input { flex: 1 1 auto; min-height: 150px; resize: none; border-color: var(--hairline-strong); background: var(--surface-secondary); font-size: 16px; line-height: 1.5; overscroll-behavior: contain; touch-action: auto; }
+.keyboard-input:focus { border-color: var(--accent); background: var(--surface); }
+.keyboard-footer { min-height: 40px; display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 7px; color: var(--muted); font-size: .73rem; }
+.keyboard-state { display: inline-flex; align-items: center; min-height: 26px; padding: 3px 9px; border-radius: var(--radius-pill); background: var(--surface-secondary); font-weight: 700; }
+.keyboard-card:focus-within .keyboard-state { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
+.keyboard-resync, .keyboard-done { min-height: 38px; padding: 7px 12px; border: 1px solid var(--hairline); border-radius: var(--radius-pill); background: var(--surface-secondary); color: var(--accent); font-weight: 650; }
+
+.mobile-body.keyboard-active .mobile-shell { grid-template-rows: minmax(0, 1fr); }
+.mobile-body.keyboard-active .mobile-header,
+.mobile-body.keyboard-active .workspace-tabs { display: none; }
+.mobile-body.keyboard-active .workspace { grid-template-columns: minmax(0, 1fr); padding: 8px max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); gap: 0; scroll-padding: 8px; }
+.mobile-body.keyboard-active .workspace > :not(.keyboard-card) { display: none; }
+.mobile-body.keyboard-active .keyboard-card { min-height: calc(var(--app-viewport-height, 100svh) - 16px); max-height: calc(var(--app-viewport-height, 100svh) - 16px); border-radius: var(--radius-md); }
+.mobile-body.keyboard-active .keyboard-input { min-height: 92px; }
+
 .touchpad { min-height: min(52dvh, 440px); touch-action: none; user-select: none; -webkit-user-select: none; display: grid; place-items: center; position: relative; isolation: isolate; overflow: hidden; background: linear-gradient(145deg, color-mix(in srgb, var(--surface) 96%, var(--accent)), var(--surface)); }
 .touchpad::before { content: ""; position: absolute; z-index: 1; inset: 50% auto auto 50%; width: 44px; height: 44px; border: 1px solid var(--hairline); border-radius: 50%; transform: translate(-50%, -50%); }
 .touchpad::after { content: ""; position: absolute; z-index: 0; left: 21%; top: 21%; width: 58%; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--accent) 17%, transparent) 0 28%, transparent 70%); opacity: .8; pointer-events: none; transform: translate3d(-42%, -26%, 0) scale(1.45); will-change: transform; animation: trackpad-ambient-drift 14s ease-in-out infinite alternate; }

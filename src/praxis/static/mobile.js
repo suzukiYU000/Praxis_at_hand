@@ -512,7 +512,7 @@ function renderTouchpad(component) {
       <button type="button" data-trackpad-maximize aria-pressed="false">最大化</button>
     </div>
     <div class="touchpad-brand" aria-hidden="true">
-      <img src="/static/praxis-trackpad-mark.png?v=1" alt="" draggable="false">
+      <img src="/static/praxis-trackpad-mark.png?v=2" alt="" draggable="false">
     </div>`;
   const rotationOutput = card.querySelector("[data-trackpad-rotation]");
   const rotateButton = card.querySelector("[data-trackpad-rotate]");

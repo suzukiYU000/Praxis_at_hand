@@ -420,6 +420,7 @@ def create_app(
                 "/admin",
                 "/sw.js",
                 "/manifest.webmanifest",
+                "/favicon.ico",
             }
         ):
             response.headers.setdefault("Cache-Control", "no-store")
@@ -489,6 +490,10 @@ def create_app(
     @app.get("/manifest.webmanifest")
     async def manifest() -> FileResponse:
         return FileResponse(STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> FileResponse:
+        return FileResponse(STATIC_DIR / "favicon.ico", media_type="image/x-icon")
 
     @app.get("/sw.js")
     async def service_worker() -> FileResponse:

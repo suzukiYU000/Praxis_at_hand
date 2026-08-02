@@ -1,5 +1,9 @@
 .admin-body { min-height: 100vh; }
 .admin-header { position: sticky; top: 0; z-index: 20; min-height: 76px; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 14px 28px; border-bottom: 1px solid var(--hairline); background: color-mix(in srgb, var(--canvas) 90%, transparent); backdrop-filter: blur(20px) saturate(160%); -webkit-backdrop-filter: blur(20px) saturate(160%); }
+.admin-brand { display: grid; gap: 4px; }
+.admin-wordmark { width: clamp(132px, 12vw, 178px); margin: 0; line-height: 0; }
+.admin-wordmark img { display: block; width: 100%; height: auto; }
+.admin-brand .eyebrow { margin: 0; }
 .header-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
 .device-test-actions { display: grid; justify-items: start; gap: 5px; margin: 18px 0 12px; }
 .device-test-actions .fine-print { margin: 0; }

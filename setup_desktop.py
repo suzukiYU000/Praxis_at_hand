@@ -51,6 +51,7 @@ def _desktop_value(value: str) -> str:
 
 def linux_entry(project_root: Path) -> str:
     run_script = project_root / "scripts" / "run.sh"
+    icon = project_root / "src" / "praxis" / "static" / "icon-512.png"
     return "\n".join(
         [
             "[Desktop Entry]",
@@ -62,7 +63,7 @@ def linux_entry(project_root: Path) -> str:
             "Comment[ja]=Praxisを起動してPC編集画面を開きます",
             f'Exec="{_desktop_value(str(run_script))}"',
             f"Path={_desktop_value(str(project_root))}",
-            "Icon=applications-internet",
+            f"Icon={_desktop_value(str(icon))}",
             "Terminal=true",
             "Categories=Utility;Network;",
             "StartupNotify=true",
@@ -79,6 +80,7 @@ def windows_shortcut_command(
     project_root: Path, shortcut_path: Path, powershell: str
 ) -> str:
     run_script = project_root / "scripts" / "run.ps1"
+    icon = project_root / "assets" / "brand" / "praxis-icon.ico"
     arguments = subprocess.list2cmdline(
         ["-NoExit", "-ExecutionPolicy", "Bypass", "-File", str(run_script)]
     )
@@ -89,7 +91,7 @@ def windows_shortcut_command(
             f"$shortcut.TargetPath = {_powershell_literal(powershell)}",
             f"$shortcut.Arguments = {_powershell_literal(arguments)}",
             f"$shortcut.WorkingDirectory = {_powershell_literal(str(project_root))}",
-            f"$shortcut.IconLocation = {_powershell_literal(powershell + ',0')}",
+            f"$shortcut.IconLocation = {_powershell_literal(str(icon) + ',0')}",
             "$shortcut.Description = 'Praxisを起動してPC編集画面を開きます'",
             "$shortcut.Save()",
         ]

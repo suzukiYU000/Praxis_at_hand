@@ -3,6 +3,7 @@ html, .mobile-body { height: 100%; overflow: hidden; }
 .mobile-shell { height: var(--app-viewport-height, 100svh); min-height: 0; max-height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; padding-top: env(safe-area-inset-top); overflow: hidden; }
 .mobile-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px 10px; background: color-mix(in srgb, var(--canvas) 88%, transparent); border-bottom: 1px solid var(--hairline); backdrop-filter: blur(20px) saturate(160%); -webkit-backdrop-filter: blur(20px) saturate(160%); z-index: 5; }
 .brand-block { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.mobile-brand-icon { flex: none; width: 30px; height: 30px; border-radius: 8px; object-fit: contain; }
 .brand-block h1 { font-size: 1.25rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .server-line { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .server-line .eyebrow { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -60,6 +61,7 @@ html, .mobile-body { height: 100%; overflow: hidden; }
 .touchpad::after { content: ""; position: absolute; z-index: 0; left: 21%; top: 21%; width: 58%; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--accent) 17%, transparent) 0 28%, transparent 70%); opacity: .8; pointer-events: none; transform: translate3d(-42%, -26%, 0) scale(1.45); will-change: transform; animation: trackpad-ambient-drift 14s ease-in-out infinite alternate; }
 .touchpad-brand { position: relative; z-index: 2; width: clamp(112px, 30%, 190px); aspect-ratio: 1; display: grid; place-items: center; pointer-events: none; transform: rotate(var(--trackpad-brand-rotation, 0deg)); transform-origin: center; transition: transform 220ms ease-out; }
 .touchpad-brand img { display: block; width: 100%; height: 100%; object-fit: contain; opacity: .16; user-select: none; -webkit-user-drag: none; transition: opacity 140ms ease, transform 140ms ease; }
+@media (prefers-color-scheme: dark) { .touchpad-brand img { filter: invert(1); } }
 .touchpad.dragging { border-color: var(--accent); background: linear-gradient(145deg, color-mix(in srgb, var(--surface) 84%, var(--accent)), color-mix(in srgb, var(--surface) 93%, var(--accent))); }
 .touchpad.dragging .touchpad-brand img { opacity: .27; transform: scale(.96); }
 .trackpad-toolbar { position: absolute; z-index: 5; top: 10px; right: 10px; left: 10px; display: flex; align-items: center; justify-content: flex-end; gap: 7px; pointer-events: none; }
@@ -150,7 +152,8 @@ html, .mobile-body { height: 100%; overflow: hidden; }
 .connection-screen { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px; background: var(--canvas); }
 .connection-screen.hidden { display: none; }
 .connection-card { width: min(100%, 360px); text-align: center; }
-.app-mark { width: 68px; height: 68px; margin: 0 auto 22px; border-radius: 18px; display: grid; place-items: center; background: var(--ink); color: var(--canvas); font-size: 2rem; font-weight: 700; }
+.app-mark { width: 72px; height: 72px; margin: 0 auto 22px; border-radius: 18px; overflow: hidden; background: #000; box-shadow: 0 10px 28px rgba(0, 0, 0, .12); }
+.app-mark img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .connection-card .primary-button { width: 100%; margin-top: 12px; }
 .connection-card .text-button { margin-top: 8px; }
 .pair-start-note { margin: 16px 8px 0; }

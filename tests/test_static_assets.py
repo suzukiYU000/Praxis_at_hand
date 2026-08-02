@@ -56,10 +56,10 @@ def test_mobile_boot_does_not_depend_on_haptics_loading() -> None:
     assert "unavailableHaptics" in mobile
     assert "PraxisHaptics?.haptics" in mobile
     assert "/static/boot.js?v=9" in template
-    assert "/static/mobile.css?v=16" in template
-    assert "/static/mobile.js?v=32" in template
+    assert "/static/mobile.css?v=17" in template
+    assert "/static/mobile.js?v=33" in template
     assert "/static/haptics.js?v=15" in template
-    assert 'defer src="/static/mobile.js?v=32"' in template
+    assert 'defer src="/static/mobile.js?v=33"' in template
     assert 'history.replaceState(null, "", "/mobile")' in mobile
     assert "await resume(null)" in mobile
 
@@ -116,7 +116,7 @@ def test_trackpad_can_rotate_and_fill_the_viewport() -> None:
     assert "ensureLocalScriptAction" in admin
     assert "revertChanges" in admin
     assert 'id="revertButton"' in admin_template
-    assert "/static/admin.css?v=12" in admin_template
+    assert "/static/admin.css?v=13" in admin_template
     assert "/static/admin.js?v=15" in admin_template
     assert 'name="praxis-admin-token"' in admin_template
     assert 'headers.set("X-Praxis-Admin-Token", adminToken)' in admin
@@ -152,7 +152,7 @@ def test_trackpad_brand_and_background_animation_are_lightweight() -> None:
     mobile_css = (STATIC / "mobile.css").read_text(encoding="utf-8")
 
     assert 'class="touchpad-brand"' in mobile
-    assert '/static/praxis-trackpad-mark.png?v=1' in mobile
+    assert '/static/praxis-trackpad-mark.png?v=2' in mobile
     assert "1本指" not in mobile
     assert "2本指" not in mobile
     assert ".touchpad.maximized.dragging" in mobile_css
@@ -161,6 +161,37 @@ def test_trackpad_brand_and_background_animation_are_lightweight() -> None:
     assert "translate3d(" in mobile_css
     assert "animation: none !important" in mobile_css
     assert "canvas" not in mobile.lower()
+
+
+def test_brand_assets_are_used_across_the_app() -> None:
+    mobile_template = (
+        ROOT / "src" / "praxis" / "templates" / "mobile.html"
+    ).read_text(encoding="utf-8")
+    admin_template = (
+        ROOT / "src" / "praxis" / "templates" / "admin.html"
+    ).read_text(encoding="utf-8")
+    pair_start = (
+        ROOT / "src" / "praxis" / "templates" / "pair_start.html"
+    ).read_text(encoding="utf-8")
+    pair_required = (
+        ROOT / "src" / "praxis" / "templates" / "pair_required.html"
+    ).read_text(encoding="utf-8")
+
+    for filename in (
+        "favicon.ico",
+        "icon-192.png",
+        "icon-512.png",
+        "praxis-trackpad-mark.png",
+        "praxis-wordmark-black.png",
+        "praxis-wordmark-white.png",
+    ):
+        assert (STATIC / filename).is_file()
+
+    assert "/static/praxis-wordmark-black.png?v=1" in admin_template
+    assert "/static/praxis-wordmark-white.png?v=1" in admin_template
+    assert "/static/icon-192.png?v=2" in mobile_template
+    assert "/static/icon-192.png?v=2" in pair_start
+    assert "/static/icon-192.png?v=2" in pair_required
 
 
 def test_volume_controls_require_an_intentional_completed_gesture() -> None:

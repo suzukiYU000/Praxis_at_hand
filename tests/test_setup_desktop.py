@@ -28,6 +28,7 @@ def test_linux_setup_creates_executable_desktop_entry(tmp_path: Path) -> None:
     assert "Type=Application" in content
     assert f'Exec="{project / "scripts" / "run.sh"}"' in content
     assert f"Path={project}" in content
+    assert f"Icon={project / 'src' / 'praxis' / 'static' / 'icon-512.png'}" in content
     assert target.stat().st_mode & 0o111
 
 
@@ -41,6 +42,7 @@ def test_windows_shortcut_command_uses_run_ps1(tmp_path: Path) -> None:
     assert "WScript.Shell" in command
     assert str(project / "scripts" / "run.ps1") in command
     assert str(target) in command
+    assert str(project / "assets" / "brand" / "praxis-icon.ico") in command
     assert "WorkingDirectory" in command
 
 

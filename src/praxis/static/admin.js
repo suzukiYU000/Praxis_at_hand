@@ -10,6 +10,7 @@ const state = {
   qrExpiresAt: 0,
   qrGenerating: false,
   qrRefreshPending: false,
+  lifecycleRequested: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -175,7 +176,11 @@ async function save() {
     state.dirty = false;
     render();
     toast("設定を保存しました。");
-  } catch (error) { toast(`保存できません: ${error.message}`, true); }
+    return true;
+  } catch (error) {
+    toast(`保存できません: ${error.message}`, true);
+    return false;
+  }
 }
 
 function revertChanges() {
@@ -600,6 +605,15 @@ function renderSettings() {
   setValueUnlessFocused("#maxUploadInput", settings.max_upload_mb);
   $("#hideUnsupportedInput").checked = settings.hide_unsupported_mobile_components;
   $("#allowPrivilegedInput").checked = settings.allow_privileged_scripts;
+  $("#runtimeVersion").textContent = state.payload.server.version || "—";
+  $("#runtimeBuild").textContent = state.payload.server.build_id || "—";
+  const lifecycleAvailable = Boolean(state.payload.server.lifecycle_available);
+  const lifecycleBusy = Boolean(state.lifecycleRequested || state.payload.server.lifecycle_action);
+  $("#restartButton").disabled = !lifecycleAvailable || lifecycleBusy;
+  $("#shutdownButton").disabled = !lifecycleAvailable || lifecycleBusy;
+  $("#lifecycleAvailability").textContent = lifecycleAvailable
+    ? "再起動すると、現在の起動引数を保ったままディスク上の最新コードを読み込み直します。"
+    : "この起動方法では画面から終了・再起動できません。起動した端末で Ctrl+C を押してください。";
 }
 
 function renderCapabilities() {
@@ -976,6 +990,71 @@ function escapeHtml(value) {
 }
 function formatDate(value) { try { return new Date(value).toLocaleString(); } catch { return value || "—"; } }
 
+function selectSection(name) {
+  $$('.nav-item').forEach((item) => item.classList.toggle("active", item.dataset.section === name));
+  $$('.admin-section').forEach((section) => section.classList.toggle("active", section.id === `section-${name}`));
+}
+
+function showLifecycleOverlay(action) {
+  const restarting = action === "restart";
+  $("#lifecycleOverlayTitle").textContent = restarting ? "Praxisを再起動しています" : "Praxisを終了しました";
+  $("#lifecycleOverlayMessage").textContent = restarting
+    ? "サーバーの再開後、この画面を自動的に更新します。"
+    : "スマートフォンとの接続を閉じました。このタブは閉じて構いません。";
+  $(".lifecycle-spinner").hidden = !restarting;
+  $("#lifecycleReloadButton").hidden = true;
+  $("#lifecycleOverlay").hidden = false;
+}
+
+async function waitForRestart(previousInstanceId) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    try {
+      const response = await fetch("/api/info", { cache: "no-store" });
+      if (!response.ok) continue;
+      const payload = await response.json();
+      if (payload.instance_id && payload.instance_id !== previousInstanceId) {
+        location.replace("/admin");
+        return;
+      }
+    } catch {}
+  }
+  $(".lifecycle-spinner").hidden = true;
+  $("#lifecycleOverlayTitle").textContent = "再起動を確認できませんでした";
+  $("#lifecycleOverlayMessage").textContent = "起動した端末のメッセージを確認してから、画面を再読み込みしてください。";
+  $("#lifecycleReloadButton").hidden = false;
+}
+
+async function requestLifecycle(action) {
+  const restarting = action === "restart";
+  const actionLabel = restarting ? "再起動" : "終了";
+  const confirmation = state.dirty
+    ? `未保存の変更を保存してから、Praxisを${actionLabel}しますか？`
+    : `Praxisを${actionLabel}しますか？`;
+  if (!confirm(confirmation)) return;
+  if (state.dirty && !(await save())) return;
+
+  const previousInstanceId = state.payload.server.instance_id;
+  $("#restartButton").disabled = true;
+  $("#shutdownButton").disabled = true;
+  try {
+    await api("/api/admin/lifecycle", {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
+    state.lifecycleRequested = action;
+    clearInterval(state.pollTimer);
+    clearTimeout(state.qrRefreshTimer);
+    showLifecycleOverlay(action);
+    if (restarting) await waitForRestart(previousInstanceId);
+  } catch (error) {
+    state.lifecycleRequested = null;
+    renderSettings();
+    toast(`${actionLabel}できません: ${error.message}`, true);
+  }
+}
+
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".parameter-help")) closeParameterHelp();
 });
@@ -983,13 +1062,13 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") closeParameterHelp();
 });
 
-$$('.nav-item').forEach((button) => button.addEventListener("click", () => {
-  $$('.nav-item').forEach((item) => item.classList.toggle("active", item === button));
-  $$('.admin-section').forEach((section) => section.classList.toggle("active", section.id === `section-${button.dataset.section}`));
-}));
+$$('.nav-item').forEach((button) => button.addEventListener("click", () => selectSection(button.dataset.section)));
 
 $("#saveButton").addEventListener("click", save);
 $("#revertButton").addEventListener("click", revertChanges);
+$("#restartButton").addEventListener("click", () => requestLifecycle("restart"));
+$("#shutdownButton").addEventListener("click", () => requestLifecycle("shutdown"));
+$("#lifecycleReloadButton").addEventListener("click", () => location.reload());
 $("#openShareFolderButton").addEventListener("click", async (event) => {
   const button = event.currentTarget;
   button.disabled = true;
@@ -1107,7 +1186,16 @@ addEventListener("beforeunload", (event) => {
 });
 
 load().then((loaded) => {
-  if (loaded) generateQr();
+  if (loaded) {
+    generateQr();
+    const url = new URL(location.href);
+    if (url.searchParams.has("restart-required")) {
+      selectSection("settings");
+      toast("ディスク上のコードが更新されています。「Praxisを再起動」を押してください。", true);
+      history.replaceState(null, "", "/admin");
+      $("#restartButton").focus();
+    }
+  }
   state.pollTimer = setInterval(async () => {
     const refreshed = await load({ quiet: true });
     if (refreshed && !state.qrExpiresAt && !state.qrGenerating && !state.qrRefreshTimer) {

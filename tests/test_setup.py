@@ -76,6 +76,82 @@ def test_setup_bootstraps_uv_into_project_directory(tmp_path, monkeypatch) -> No
     assert calls[2][0] == [str(uv), "sync", "--no-dev"]
 
 
+def test_setup_can_use_standard_venv_without_uv(tmp_path) -> None:
+    setup = load_setup_module()
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'test'\nversion = '0.1.0'\n",
+        encoding="utf-8",
+    )
+    calls = []
+
+    def fake_runner(command, **kwargs):
+        calls.append((command, kwargs))
+        if command[1:3] == ["-m", "venv"]:
+            python = setup.environment_python_path(tmp_path)
+            python.parent.mkdir(parents=True, exist_ok=True)
+            python.write_text("", encoding="utf-8")
+
+    uv = setup.setup_environment(tmp_path, prefer_uv=False, runner=fake_runner)
+
+    python = setup.environment_python_path(tmp_path)
+    assert uv is None
+    assert calls[0][0] == [setup.sys.executable, "-m", "venv", str(tmp_path / ".venv")]
+    assert calls[1][0] == [
+        str(python),
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        "--editable",
+        str(tmp_path),
+    ]
+    assert (tmp_path / ".venv" / setup.SYNC_STAMP).is_file()
+
+
+def test_setup_falls_back_to_pip_when_uv_sync_fails(tmp_path, monkeypatch) -> None:
+    setup = load_setup_module()
+    project, uv = create_project(tmp_path, setup)
+    monkeypatch.setattr(setup.shutil, "which", lambda _command: str(uv))
+    calls = []
+
+    def fake_runner(command, **kwargs):
+        calls.append((command, kwargs))
+        if command[:2] == [str(uv), "sync"]:
+            raise subprocess.CalledProcessError(1, command)
+        if command[1:3] == ["-m", "venv"]:
+            python = setup.environment_python_path(project)
+            python.parent.mkdir(parents=True, exist_ok=True)
+            python.write_text("", encoding="utf-8")
+
+    result = setup.setup_environment(project, runner=fake_runner)
+
+    assert result is None
+    assert calls[0][0] == [str(uv), "sync", "--no-dev"]
+    assert calls[-1][0][1:4] == ["-m", "pip", "install"]
+
+
+def test_pip_fallback_can_include_development_dependencies(tmp_path) -> None:
+    setup = load_setup_module()
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'test'\nversion = '0.1.0'\n",
+        encoding="utf-8",
+    )
+    python = setup.environment_python_path(tmp_path)
+    python.parent.mkdir(parents=True, exist_ok=True)
+    python.write_text("", encoding="utf-8")
+    calls = []
+
+    setup.setup_environment_with_pip(
+        tmp_path,
+        include_dev=True,
+        runner=lambda command, **kwargs: calls.append((command, kwargs)),
+    )
+
+    assert calls[0][0][-len(setup.PIP_DEV_REQUIREMENTS) :] == list(
+        setup.PIP_DEV_REQUIREMENTS
+    )
+
+
 def test_setup_migrates_legacy_project_uv_directory(tmp_path) -> None:
     setup = load_setup_module()
     legacy = tmp_path / ("." + "local" + "deck-bootstrap")

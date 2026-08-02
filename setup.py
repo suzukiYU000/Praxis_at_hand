@@ -17,6 +17,12 @@ MINIMUM_PYTHON = (3, 10)
 BOOTSTRAP_DIRECTORY = ".praxis-bootstrap"
 SYNC_STAMP = ".praxis-sync-stamp"
 UV_REQUIREMENT = "uv>=0.8,<1"
+PIP_DEV_REQUIREMENTS = (
+    "httpx2>=2,<3",
+    "pytest>=9,<10",
+    "pytest-asyncio>=1.1,<2",
+    "ruff>=0.12,<1",
+)
 DEFAULT_PORT = 8765
 WINDOWS_FIREWALL_RULE = "Praxis (TCP {port}, Local subnet)"
 
@@ -99,6 +105,12 @@ def bootstrap_python_path(project_root: Path) -> Path:
     return project_root / BOOTSTRAP_DIRECTORY / "bin" / "python"
 
 
+def environment_python_path(project_root: Path) -> Path:
+    if os.name == "nt":
+        return project_root / ".venv" / "Scripts" / "python.exe"
+    return project_root / ".venv" / "bin" / "python"
+
+
 def find_uv(project_root: Path) -> Path | None:
     if discovered := shutil.which("uv"):
         return Path(discovered)
@@ -152,24 +164,70 @@ def setup_environment(
     project_root: Path,
     *,
     include_dev: bool = False,
+    prefer_uv: bool = True,
     runner: Runner = subprocess.run,
-) -> Path:
+) -> Path | None:
     if sys.version_info < MINIMUM_PYTHON:
         required = ".".join(map(str, MINIMUM_PYTHON))
         raise RuntimeError(f"Python {required} 以上が必要です。")
     if not (project_root / "pyproject.toml").is_file():
         raise RuntimeError(f"pyproject.tomlが見つかりません: {project_root}")
 
-    migrate_legacy_bootstrap(project_root)
-    uv = find_uv(project_root) or bootstrap_uv(project_root, runner=runner)
-    command: Sequence[str] = [str(uv), "sync"]
-    if not include_dev:
-        command = [*command, "--no-dev"]
-    runner(command, check=True, cwd=project_root)
+    uv: Path | None = None
+    if prefer_uv:
+        try:
+            migrate_legacy_bootstrap(project_root)
+            uv = find_uv(project_root) or bootstrap_uv(project_root, runner=runner)
+            command: Sequence[str] = [str(uv), "sync"]
+            if not include_dev:
+                command = [*command, "--no-dev"]
+            runner(command, check=True, cwd=project_root)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"uvを使用できないため、標準venv + pipへ切り替えます: {exc}")
+            uv = None
+    if uv is None:
+        setup_environment_with_pip(project_root, include_dev=include_dev, runner=runner)
     environment = project_root / ".venv"
     environment.mkdir(parents=True, exist_ok=True)
     (environment / SYNC_STAMP).touch()
     return uv
+
+
+def setup_environment_with_pip(
+    project_root: Path,
+    *,
+    include_dev: bool = False,
+    runner: Runner = subprocess.run,
+) -> Path:
+    environment = project_root / ".venv"
+    python = environment_python_path(project_root)
+    if not python.is_file():
+        try:
+            runner(
+                [sys.executable, "-m", "venv", str(environment)],
+                check=True,
+                cwd=project_root,
+            )
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(
+                "標準venvを作成できませんでした。Linuxではpython3-venvが"
+                "インストールされているか確認してください。"
+            ) from exc
+    command = [
+        str(python),
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        "--editable",
+        str(project_root),
+    ]
+    if include_dev:
+        command.extend(PIP_DEV_REQUIREMENTS)
+    runner(command, check=True, cwd=project_root)
+    if not python.is_file():
+        raise RuntimeError(f"標準venvのPythonが見つかりません: {python}")
+    return python
 
 
 def reusable_environment_uv(
@@ -197,16 +255,21 @@ def reusable_environment_uv(
     return uv if result.returncode == 0 else None
 
 
-def praxis_python_path(project_root: Path, uv: Path, *, runner: Runner = subprocess.run) -> Path:
+def _environment_python_command(project_root: Path, uv: Path | None, code: str) -> list[str]:
+    if uv is not None:
+        return [str(uv), "run", "--no-sync", "python", "-c", code]
+    return [str(environment_python_path(project_root)), "-c", code]
+
+
+def praxis_python_path(
+    project_root: Path, uv: Path | None, *, runner: Runner = subprocess.run
+) -> Path:
     result = runner(
-        [
-            str(uv),
-            "run",
-            "--no-sync",
-            "python",
-            "-c",
+        _environment_python_command(
+            project_root,
+            uv,
             "import sys; print(getattr(sys, '_base_executable', sys.executable))",
-        ],
+        ),
         check=True,
         cwd=project_root,
         capture_output=True,
@@ -219,7 +282,7 @@ def praxis_python_path(project_root: Path, uv: Path, *, runner: Runner = subproc
 
 
 def linux_local_subnets(
-    project_root: Path, uv: Path, *, runner: Runner = subprocess.run
+    project_root: Path, uv: Path | None, *, runner: Runner = subprocess.run
 ) -> list[str]:
     probe = (
         "import ipaddress,json; "
@@ -229,7 +292,7 @@ def linux_local_subnets(
         "if item.prefix_length is not None and item.kind != 'virtual'})))"
     )
     result = runner(
-        [str(uv), "run", "--no-sync", "python", "-c", probe],
+        _environment_python_command(project_root, uv, probe),
         check=True,
         cwd=project_root,
         capture_output=True,
@@ -317,7 +380,7 @@ def configure_linux_firewall(
 
 def configure_firewall(
     project_root: Path,
-    uv: Path,
+    uv: Path | None,
     *,
     port: int = DEFAULT_PORT,
     system_name: str | None = None,
@@ -337,12 +400,17 @@ def configure_firewall(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Praxisの実行環境を準備します。uvがなければプロジェクト内へ導入します。"
+        description="Praxisの実行環境を準備します。uvが使えない場合は標準venv + pipへ切り替えます。"
     )
     parser.add_argument(
         "--dev",
         action="store_true",
         help="テスト・Lint用の開発依存関係も同期",
+    )
+    parser.add_argument(
+        "--no-uv",
+        action="store_true",
+        help="uvを使わず、Python標準venv + pipでセットアップ",
     )
     parser.add_argument(
         "--firewall",
@@ -358,17 +426,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     project_root = Path(__file__).resolve().parent
     try:
-        uv = reusable_environment_uv(project_root) if args.firewall and not args.dev else None
+        uv = (
+            reusable_environment_uv(project_root)
+            if args.firewall and not args.dev and not args.no_uv
+            else None
+        )
         reused_environment = uv is not None
         if uv is None:
-            uv = setup_environment(project_root, include_dev=args.dev)
+            uv = setup_environment(
+                project_root,
+                include_dev=args.dev,
+                prefer_uv=not args.no_uv,
+            )
         firewall = configure_firewall(project_root, uv, port=args.port) if args.firewall else None
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"setup: {exc}\n")
     if reused_environment:
         print(f"稼働中のPraxis環境を再同期せず使用しました（uv: {uv}）。")
     else:
-        print(f"Praxisのセットアップが完了しました（uv: {uv}）。")
+        tool = f"uv: {uv}" if uv is not None else "標準venv + pip"
+        print(f"Praxisのセットアップが完了しました（{tool}）。")
     if firewall:
         print(f"ファイアウォールを設定しました（{firewall}、TCP {args.port}、ローカルネットワーク限定）。")
     return 0

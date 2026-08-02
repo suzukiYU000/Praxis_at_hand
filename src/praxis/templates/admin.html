@@ -8,7 +8,7 @@
   <title>Praxis — PC設定</title>
   <link rel="icon" href="/static/favicon.ico?v=2" sizes="any">
   <link rel="stylesheet" href="/static/base.css?v=7">
-  <link rel="stylesheet" href="/static/admin.css?v=14">
+  <link rel="stylesheet" href="/static/admin.css?v=15">
 </head>
 <body class="admin-body">
   <header class="admin-header">
@@ -127,6 +127,22 @@
           <label class="switch-row"><span><strong>未対応部品をスマホで隠す</strong><small>無効操作を減らします。</small></span><input id="hideUnsupportedInput" type="checkbox" role="switch"></label>
           <label class="switch-row warning"><span><strong>管理者権限コマンドを許可</strong><small>個別プリセット側の許可も必要です。通常はオフにします。</small></span><input id="allowPrivilegedInput" type="checkbox" role="switch"></label>
         </article>
+        <article class="panel server-lifecycle-panel">
+          <div>
+            <p class="eyebrow">RUNNING INSTANCE</p>
+            <h3>Praxisの実行状態</h3>
+            <p>pull後のコードを反映するには再起動します。終了・再起動時はスマートフォンとの接続を安全に閉じます。</p>
+          </div>
+          <dl class="runtime-version-list">
+            <div><dt>バージョン</dt><dd id="runtimeVersion">—</dd></div>
+            <div><dt>ビルド</dt><dd id="runtimeBuild">—</dd></div>
+          </dl>
+          <p id="lifecycleAvailability" class="fine-print"></p>
+          <div class="lifecycle-actions">
+            <button id="restartButton" class="primary-button" type="button" disabled>Praxisを再起動</button>
+            <button id="shutdownButton" class="secondary-button destructive" type="button" disabled>Praxisを終了</button>
+          </div>
+        </article>
       </section>
 
       <section id="section-capabilities" class="admin-section">
@@ -173,7 +189,16 @@
     </form>
   </dialog>
 
+  <div id="lifecycleOverlay" class="lifecycle-overlay" role="status" aria-live="assertive" hidden>
+    <div class="lifecycle-overlay-card">
+      <div class="lifecycle-spinner" aria-hidden="true"></div>
+      <h2 id="lifecycleOverlayTitle">Praxisを再起動しています</h2>
+      <p id="lifecycleOverlayMessage">サーバーの再開後、この画面を自動的に更新します。</p>
+      <button id="lifecycleReloadButton" class="secondary-button" type="button" hidden>画面を再読み込み</button>
+    </div>
+  </div>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="/static/admin.js?v=16"></script>
+  <script type="module" src="/static/admin.js?v=17"></script>
 </body>
 </html>

@@ -116,8 +116,8 @@ def test_trackpad_can_rotate_and_fill_the_viewport() -> None:
     assert "ensureLocalScriptAction" in admin
     assert "revertChanges" in admin
     assert 'id="revertButton"' in admin_template
-    assert "/static/admin.css?v=14" in admin_template
-    assert "/static/admin.js?v=16" in admin_template
+    assert "/static/admin.css?v=15" in admin_template
+    assert "/static/admin.js?v=17" in admin_template
     assert 'name="praxis-admin-token"' in admin_template
     assert 'headers.set("X-Praxis-Admin-Token", adminToken)' in admin
     assert 'id="openShareFolderButton"' in admin_template
@@ -288,6 +288,24 @@ def test_admin_warns_when_network_interfaces_share_a_subnet() -> None:
     assert "OSの返信は" in admin
     assert "OS返信" in admin
     assert ".network-route-warning" in admin_css
+
+
+def test_admin_exposes_safe_restart_and_shutdown_controls() -> None:
+    admin = (STATIC / "admin.js").read_text(encoding="utf-8")
+    admin_css = (STATIC / "admin.css").read_text(encoding="utf-8")
+    template = (ROOT / "src" / "praxis" / "templates" / "admin.html").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'id="runtimeBuild"' in template
+    assert 'id="restartButton"' in template
+    assert 'id="shutdownButton"' in template
+    assert 'id="lifecycleOverlay"' in template
+    assert 'api("/api/admin/lifecycle"' in admin
+    assert "previousInstanceId" in admin
+    assert 'location.replace("/admin")' in admin
+    assert "restart-required" in admin
+    assert ".lifecycle-overlay" in admin_css
 
 
 def test_tap_action_buttons_reject_long_touch_gestures() -> None:

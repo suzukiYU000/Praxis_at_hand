@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import math
@@ -9,12 +10,13 @@ import os
 import re
 import secrets
 import subprocess
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Literal
 from urllib.parse import quote, urlparse
 
 import qrcode
@@ -34,6 +36,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import __version__
 from .actions import ActionRunner
 from .applications import discover_applications
 from .capabilities import detect_capabilities
@@ -70,6 +73,55 @@ RELOAD_RESUME_WINDOW = timedelta(hours=1)
 PAIRING_QR_TTL_SECONDS = 600
 PAIRING_SCAN_GRACE_SECONDS = 600
 ADMIN_TOKEN_HEADER = "X-Praxis-Admin-Token"
+LifecycleAction = Literal["restart", "shutdown"]
+LifecycleHandler = Callable[[LifecycleAction], None]
+
+
+def build_identifier(project_dir: Path = PROJECT_DIR) -> str:
+    override = os.environ.get("PRAXIS_BUILD_ID", "").strip()
+    if override:
+        return override[:80]
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short=12", "HEAD"],
+            cwd=project_dir,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=1,
+        )
+        revision = result.stdout.strip()
+        if revision:
+            dirty = subprocess.run(
+                [
+                    "git",
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=no",
+                    "--",
+                    "src/praxis",
+                    "pyproject.toml",
+                ],
+                cwd=project_dir,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=1,
+            )
+            return f"{revision}+dirty" if dirty.stdout.strip() else revision
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    digest = hashlib.sha256()
+    package_dir = Path(__file__).parent
+    for path in sorted(package_dir.rglob("*")):
+        if path.is_file() and path.suffix.lower() in {".py", ".css", ".html", ".js", ".json"}:
+            try:
+                digest.update(str(path.relative_to(package_dir)).encode("utf-8"))
+                digest.update(path.read_bytes())
+            except OSError:
+                continue
+    return digest.hexdigest()[:12] or "unknown"
 
 
 @dataclass
@@ -100,6 +152,11 @@ class Runtime:
     mdns_advertiser: MdnsAdvertiser | None = None
     mdns_status: MdnsStatus | None = None
     applications: list[dict[str, str]] = field(default_factory=list)
+    version: str = __version__
+    build_id: str = "unknown"
+    instance_id: str = field(default_factory=lambda: secrets.token_urlsafe(12))
+    lifecycle_handler: LifecycleHandler | None = None
+    lifecycle_action: LifecycleAction | None = None
 
     @property
     def stable_host(self) -> str:
@@ -325,6 +382,10 @@ class DisconnectRequest(BaseModel):
     device_id: str | None = None
 
 
+class LifecycleRequest(BaseModel):
+    action: LifecycleAction
+
+
 def create_app(
     *,
     data_dir: Path | None = None,
@@ -336,6 +397,8 @@ def create_app(
     mock_input: bool = False,
     testing: bool = False,
     enable_mdns: bool = True,
+    lifecycle_handler: LifecycleHandler | None = None,
+    build_id: str | None = None,
 ) -> FastAPI:
     store = ConfigStore(data_dir)
     resolved_project_dir = Path(project_dir or PROJECT_DIR).resolve()
@@ -365,6 +428,8 @@ def create_app(
         capabilities=capabilities,
         input_backend=input_backend,
         applications=[item.as_dict() for item in discover_applications()],
+        build_id=build_id or build_identifier(resolved_project_dir),
+        lifecycle_handler=lifecycle_handler,
     )
     runtime.actions = ActionRunner(
         store,
@@ -393,7 +458,7 @@ def create_app(
         if runtime.mdns_advertiser:
             await asyncio.to_thread(runtime.mdns_advertiser.stop)
 
-    app = FastAPI(title="Praxis", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Praxis", version=__version__, lifespan=lifespan)
     app.state.runtime = runtime
 
     @app.middleware("http")
@@ -529,8 +594,11 @@ def create_app(
     @app.get("/api/info")
     async def public_info() -> dict[str, Any]:
         return {
+            "application": "praxis",
             "name": runtime.store.config.server.display_name,
-            "version": "0.1.0",
+            "version": runtime.version,
+            "build_id": runtime.build_id,
+            "instance_id": runtime.instance_id,
             "secure_context_recommended": True,
         }
 
@@ -757,6 +825,32 @@ def create_app(
         await runtime.disconnect_active()
         return {"status": "ok"}
 
+    @app.post("/api/admin/lifecycle", dependencies=[Depends(require_admin)])
+    async def admin_lifecycle(payload: LifecycleRequest) -> JSONResponse:
+        if runtime.lifecycle_handler is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="この起動方法では終了・再起動を操作できません。",
+            )
+        if runtime.lifecycle_action is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="終了または再起動をすでに開始しています。",
+            )
+        try:
+            runtime.lifecycle_handler(payload.action)
+        except RuntimeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
+        runtime.lifecycle_action = payload.action
+        message = "再起動を開始します。" if payload.action == "restart" else "Praxisを終了します。"
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content={"status": "accepted", "action": payload.action, "message": message},
+        )
+
     @app.post("/api/admin/test-haptics", dependencies=[Depends(require_admin)])
     async def admin_test_haptics() -> dict[str, Any]:
         socket = runtime.active_socket
@@ -963,6 +1057,11 @@ def build_admin_payload(runtime: Runtime) -> dict[str, Any]:
             "active_device_id": runtime.active_device_id,
             "active_connection": runtime.active_connection,
             "input_backend": type(runtime.input_backend).__name__,
+            "version": runtime.version,
+            "build_id": runtime.build_id,
+            "instance_id": runtime.instance_id,
+            "lifecycle_available": runtime.lifecycle_handler is not None,
+            "lifecycle_action": runtime.lifecycle_action,
             "mdns": {
                 "hostname": runtime.stable_host,
                 "supported": bool(runtime.mdns_status and runtime.mdns_status.supported),

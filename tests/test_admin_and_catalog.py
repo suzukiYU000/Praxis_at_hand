@@ -40,6 +40,39 @@ def test_admin_state_has_capability_and_network_information(client: TestClient) 
     assert isinstance(payload["applications"], list)
     assert "icon_directory" in payload["local_assets"]
     assert "script_directory" in payload["local_assets"]
+    assert payload["server"]["version"]
+    assert payload["server"]["build_id"]
+    assert payload["server"]["instance_id"]
+
+
+def test_public_info_identifies_the_running_build(client: TestClient) -> None:
+    payload = client.get("/api/info").json()
+
+    assert payload["application"] == "praxis"
+    assert payload["version"]
+    assert payload["build_id"]
+    assert payload["instance_id"]
+
+
+def test_admin_can_request_a_graceful_restart(client: TestClient, app) -> None:
+    requested: list[str] = []
+    app.state.runtime.lifecycle_handler = requested.append
+
+    response = client.post("/api/admin/lifecycle", json={"action": "restart"})
+
+    assert response.status_code == 202
+    assert response.json()["action"] == "restart"
+    assert requested == ["restart"]
+    assert app.state.runtime.lifecycle_action == "restart"
+    repeated = client.post("/api/admin/lifecycle", json={"action": "shutdown"})
+    assert repeated.status_code == 409
+
+
+def test_admin_lifecycle_requires_a_managed_server(client: TestClient) -> None:
+    response = client.post("/api/admin/lifecycle", json={"action": "shutdown"})
+
+    assert response.status_code == 503
+    assert "この起動方法" in response.json()["detail"]
 
 
 def test_script_catalog_supports_local_shell_files_and_terminal() -> None:

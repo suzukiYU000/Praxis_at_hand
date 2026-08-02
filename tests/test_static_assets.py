@@ -57,9 +57,9 @@ def test_mobile_boot_does_not_depend_on_haptics_loading() -> None:
     assert "PraxisHaptics?.haptics" in mobile
     assert "/static/boot.js?v=9" in template
     assert "/static/mobile.css?v=17" in template
-    assert "/static/mobile.js?v=33" in template
+    assert "/static/mobile.js?v=34" in template
     assert "/static/haptics.js?v=15" in template
-    assert 'defer src="/static/mobile.js?v=33"' in template
+    assert 'defer src="/static/mobile.js?v=34"' in template
     assert 'history.replaceState(null, "", "/mobile")' in mobile
     assert "await resume(null)" in mobile
 
@@ -116,8 +116,8 @@ def test_trackpad_can_rotate_and_fill_the_viewport() -> None:
     assert "ensureLocalScriptAction" in admin
     assert "revertChanges" in admin
     assert 'id="revertButton"' in admin_template
-    assert "/static/admin.css?v=13" in admin_template
-    assert "/static/admin.js?v=15" in admin_template
+    assert "/static/admin.css?v=14" in admin_template
+    assert "/static/admin.js?v=16" in admin_template
     assert 'name="praxis-admin-token"' in admin_template
     assert 'headers.set("X-Praxis-Admin-Token", adminToken)' in admin
     assert 'id="openShareFolderButton"' in admin_template
@@ -260,6 +260,34 @@ def test_connection_state_is_always_visible_in_the_header() -> None:
     assert 'setConnectionStatus("reconnecting")' in mobile
     assert '.connection-status[data-state="connected"]' in mobile_css
     assert ".connection-dot.reconnecting" in mobile_css
+
+
+def test_transient_network_failures_time_out_and_retry_with_backoff() -> None:
+    mobile = (STATIC / "mobile.js").read_text(encoding="utf-8")
+
+    assert "const API_TIMEOUT_MS = 8000" in mobile
+    assert "const HEARTBEAT_TIMEOUT_MS = 26000" in mobile
+    assert 'ws.close(4002, "Heartbeat timeout")' in mobile
+    assert "function scheduleReconnect(delay = null)" in mobile
+    assert "Math.min(10000" in mobile
+    assert "state.reconnectInFlight" in mobile
+    assert "この画面のまま自動的に再試行します" in mobile
+    assert "if (!state.credentials && hasPairToken) initialize()" in mobile
+
+
+def test_admin_warns_when_network_interfaces_share_a_subnet() -> None:
+    admin = (STATIC / "admin.js").read_text(encoding="utf-8")
+    admin_css = (STATIC / "admin.css").read_text(encoding="utf-8")
+    template = (ROOT / "src" / "praxis" / "templates" / "admin.html").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'id="networkRouteWarning"' in template
+    assert "item.conflicting_interfaces" in admin
+    assert "item.route_preferred" in admin
+    assert "OSの返信は" in admin
+    assert "OS返信" in admin
+    assert ".network-route-warning" in admin_css
 
 
 def test_tap_action_buttons_reject_long_touch_gestures() -> None:

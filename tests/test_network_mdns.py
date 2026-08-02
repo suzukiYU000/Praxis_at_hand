@@ -8,6 +8,9 @@ import pytest
 from praxis.mdns import MdnsAdvertiser
 from praxis.network import (
     NetworkAddress,
+    _annotate_route_conflicts,
+    _linux_route_metrics,
+    choose_advertise_host,
     classify_network_interface,
     discover_ipv4_addresses,
 )
@@ -85,3 +88,56 @@ def test_discovery_keeps_active_routes_and_skips_down_interfaces(monkeypatch) ->
         ("usb", "enx127dc85f924d", "172.20.10.10", 28),
         ("wifi", "wlp4s0", "192.168.3.76", 22),
     ]
+
+
+def test_linux_route_metrics_and_overlapping_interfaces_are_annotated(tmp_path) -> None:
+    route_file = tmp_path / "route"
+    route_file.write_text(
+        "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"
+        "enp2s0 0000A8C0 00000000 0001 0 0 100 00FCFFFF 0 0 0\n"
+        "wlp3s0 0000A8C0 00000000 0001 0 0 600 00FCFFFF 0 0 0\n",
+        encoding="ascii",
+    )
+    addresses = [
+        NetworkAddress("wlp3s0", "192.168.3.180", "wifi", 22, "192.168.0.0/22"),
+        NetworkAddress("enp2s0", "192.168.2.36", "ethernet", 22, "192.168.0.0/22"),
+    ]
+
+    annotated = _annotate_route_conflicts(addresses, _linux_route_metrics(route_file))
+
+    wifi, ethernet = annotated
+    assert wifi.route_metric == 600
+    assert wifi.route_preferred is False
+    assert ethernet.route_metric == 100
+    assert ethernet.route_preferred is True
+    assert wifi.conflicting_interfaces == ("enp2s0", "wlp3s0")
+
+
+def test_default_advertise_host_avoids_a_nonpreferred_overlapping_route(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "praxis.network.discover_ipv4_addresses",
+        lambda: [
+            NetworkAddress(
+                "wlp3s0",
+                "192.168.3.180",
+                "wifi",
+                22,
+                "192.168.0.0/22",
+                600,
+                False,
+                ("enp2s0", "wlp3s0"),
+            ),
+            NetworkAddress(
+                "enp2s0",
+                "192.168.2.36",
+                "ethernet",
+                22,
+                "192.168.0.0/22",
+                100,
+                True,
+                ("enp2s0", "wlp3s0"),
+            ),
+        ],
+    )
+
+    assert choose_advertise_host() == "192.168.2.36"

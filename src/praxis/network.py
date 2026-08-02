@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 
 import psutil
 
@@ -13,6 +14,10 @@ class NetworkAddress:
     address: str
     kind: str
     prefix_length: int | None = None
+    network: str | None = None
+    route_metric: int | None = None
+    route_preferred: bool = True
+    conflicting_interfaces: tuple[str, ...] = ()
 
 
 _USB_MARKERS = ("usb", "rndis", "iphone", "android", "ipheth")
@@ -56,6 +61,76 @@ def _prefix_length(address: str, netmask: str | None) -> int | None:
         return None
 
 
+def _network(address: str, prefix_length: int | None) -> str | None:
+    if prefix_length is None:
+        return None
+    try:
+        return str(ipaddress.IPv4Interface(f"{address}/{prefix_length}").network)
+    except ValueError:
+        return None
+
+
+def _linux_route_metrics(route_file: Path = Path("/proc/net/route")) -> dict[tuple[str, str], int]:
+    """Return direct IPv4 route metrics keyed by interface and network."""
+    try:
+        lines = route_file.read_text(encoding="ascii").splitlines()[1:]
+    except OSError:
+        return {}
+    metrics: dict[tuple[str, str], int] = {}
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 8:
+            continue
+        interface, destination_hex, gateway_hex, flags_hex, _, _, metric_text, mask_hex = fields[:8]
+        try:
+            flags = int(flags_hex, 16)
+            if not flags & 0x1 or int(gateway_hex, 16) != 0:
+                continue
+            destination = ipaddress.IPv4Address(int(destination_hex, 16).to_bytes(4, "little"))
+            mask = ipaddress.IPv4Address(int(mask_hex, 16).to_bytes(4, "little"))
+            network = str(ipaddress.IPv4Network(f"{destination}/{mask}", strict=False))
+            metric = int(metric_text)
+        except (ValueError, OverflowError):
+            continue
+        key = (interface, network)
+        metrics[key] = min(metric, metrics.get(key, metric))
+    return metrics
+
+
+def _annotate_route_conflicts(
+    addresses: list[NetworkAddress],
+    route_metrics: dict[tuple[str, str], int],
+) -> list[NetworkAddress]:
+    groups: dict[str, list[NetworkAddress]] = {}
+    for item in addresses:
+        if item.network:
+            groups.setdefault(item.network, []).append(item)
+
+    annotated: list[NetworkAddress] = []
+    for item in addresses:
+        peers = groups.get(item.network or "", [])
+        interfaces = tuple(sorted({peer.interface for peer in peers}))
+        metric = route_metrics.get((item.interface, item.network or ""))
+        preferred_interface = None
+        measured = [
+            (candidate_metric, peer.interface)
+            for peer in peers
+            if (candidate_metric := route_metrics.get((peer.interface, peer.network or "")))
+            is not None
+        ]
+        if measured:
+            preferred_interface = min(measured)[1]
+        annotated.append(
+            replace(
+                item,
+                route_metric=metric,
+                route_preferred=(preferred_interface in {None, item.interface}),
+                conflicting_interfaces=interfaces if len(interfaces) > 1 else (),
+            )
+        )
+    return annotated
+
+
 def discover_ipv4_addresses() -> list[NetworkAddress]:
     results: list[NetworkAddress] = []
     seen: set[str] = set()
@@ -77,14 +152,17 @@ def discover_ipv4_addresses() -> list[NetworkAddress]:
             if address in seen:
                 continue
             seen.add(address)
+            prefix_length = _prefix_length(address, entry.netmask)
             results.append(
                 NetworkAddress(
                     interface=interface,
                     address=address,
                     kind=classify_network_interface(interface),
-                    prefix_length=_prefix_length(address, entry.netmask),
+                    prefix_length=prefix_length,
+                    network=_network(address, prefix_length),
                 )
             )
+    results = _annotate_route_conflicts(results, _linux_route_metrics())
     priority = {
         "usb": 0,
         "wifi": 1,
@@ -102,7 +180,12 @@ def choose_advertise_host(preferred: str | None = None) -> str:
         return preferred
     addresses = discover_ipv4_addresses()
     if addresses:
-        return addresses[0].address
+        stable_routes = [
+            item
+            for item in addresses
+            if not item.conflicting_interfaces or item.route_preferred
+        ]
+        return (stable_routes or addresses)[0].address
     # Fallback: UDP connect does not transmit packets, but asks the kernel for a route.
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:

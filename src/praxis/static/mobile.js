@@ -13,6 +13,10 @@ const createHapticRateLimiter =
   (() => Object.freeze({ trigger() { return false; }, reset() {} }));
 const STORAGE_KEY = "praxis.device.v1";
 const LEGACY_STORAGE_KEY = ["local", "deck.device.v1"].join("");
+const API_TIMEOUT_MS = 8000;
+const WS_CONNECT_TIMEOUT_MS = 8000;
+const HEARTBEAT_INTERVAL_MS = 10000;
+const HEARTBEAT_TIMEOUT_MS = 26000;
 
 const state = {
   credentials: null,
@@ -21,6 +25,10 @@ const state = {
   ws: null,
   reconnectTimer: null,
   heartbeatTimer: null,
+  wsConnectTimer: null,
+  reconnectAttempt: 0,
+  reconnectInFlight: false,
+  lastServerMessageAt: 0,
   activeWorkspaceId: null,
   feedback: [],
   pending: new Map(),
@@ -107,14 +115,30 @@ async function api(path, options = {}) {
   if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const response = await fetch(path, { ...options, headers });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+  let response;
+  try {
+    response = await fetch(path, { ...options, headers, signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted) {
+      const timeoutError = new Error("PCから8秒以内に応答がありませんでした。");
+      timeoutError.code = "timeout";
+      throw timeoutError;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
   if (!response.ok) {
     let message = `HTTP ${response.status}`;
     try {
       const payload = await response.json();
       message = payload.detail || payload.message || message;
     } catch {}
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
   }
   const type = response.headers.get("content-type") || "";
   return type.includes("application/json") ? response.json() : response;
@@ -1425,16 +1449,42 @@ function send(payload) {
 function connectWebSocket() {
   clearTimeout(state.reconnectTimer);
   clearInterval(state.heartbeatTimer);
+  clearTimeout(state.wsConnectTimer);
   if (!state.visible || !state.sessionToken) return;
+  const previousSocket = state.ws;
+  state.ws = null;
+  if (previousSocket?.readyState === WebSocket.OPEN || previousSocket?.readyState === WebSocket.CONNECTING) {
+    previousSocket.close(4001, "Superseded");
+  }
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(`${protocol}//${location.host}/ws/mobile?session=${encodeURIComponent(state.sessionToken)}`);
   state.ws = ws;
+  state.wsConnectTimer = setTimeout(() => {
+    if (state.ws === ws && ws.readyState !== WebSocket.OPEN) ws.close(4002, "Connection timeout");
+  }, WS_CONNECT_TIMEOUT_MS);
   ws.addEventListener("open", () => {
+    if (state.ws !== ws) return;
+    clearTimeout(state.wsConnectTimer);
+    state.lastServerMessageAt = Date.now();
+    state.reconnectAttempt = 0;
     hideConnection();
-    state.heartbeatTimer = setInterval(() => send({ type: "heartbeat" }), 10000);
+    state.heartbeatTimer = setInterval(() => {
+      if (Date.now() - state.lastServerMessageAt > HEARTBEAT_TIMEOUT_MS) {
+        ws.close(4002, "Heartbeat timeout");
+        return;
+      }
+      send({ type: "heartbeat" });
+    }, HEARTBEAT_INTERVAL_MS);
   });
-  ws.addEventListener("message", (event) => handleMessage(JSON.parse(event.data)));
+  ws.addEventListener("message", (event) => {
+    if (state.ws !== ws) return;
+    state.lastServerMessageAt = Date.now();
+    handleMessage(JSON.parse(event.data));
+  });
   ws.addEventListener("close", (event) => {
+    if (state.ws !== ws) return;
+    state.ws = null;
+    clearTimeout(state.wsConnectTimer);
     clearInterval(state.heartbeatTimer);
     settleAllActionRequests("error");
     stopAllSensors();
@@ -1447,14 +1497,24 @@ function connectWebSocket() {
       showConnection("PCから切断されました", "再接続する場合はボタンを押してください。", { retry: true, forget: true });
     } else {
       showConnection("一時的に切断されました", "PCと同じネットワークに接続されていることを確認してください。", { retry: true, forget: true, connectionState: "reconnecting" });
-      state.reconnectTimer = setTimeout(reconnect, 1800);
+      scheduleReconnect();
     }
   });
   ws.addEventListener("error", () => ws.close());
 }
 
-async function reconnect() {
+function scheduleReconnect(delay = null) {
+  clearTimeout(state.reconnectTimer);
   if (!state.visible) return;
+  const backoff = Math.min(10000, 1000 * 2 ** Math.min(state.reconnectAttempt, 3));
+  state.reconnectAttempt += 1;
+  state.reconnectTimer = setTimeout(reconnect, delay ?? backoff);
+}
+
+async function reconnect() {
+  clearTimeout(state.reconnectTimer);
+  if (!state.visible || state.reconnectInFlight) return;
+  state.reconnectInFlight = true;
   setConnectionStatus("reconnecting");
   try {
     try {
@@ -1466,8 +1526,15 @@ async function reconnect() {
       await api("/api/mobile/bootstrap");
     }
     connectWebSocket();
-  } catch {
-    showConnection("QRコードが必要です", "前回の認証から1時間を超えています。PC側で新しいQRコードを生成して読み取ってください。", { forget: true });
+  } catch (error) {
+    if (error.status === 401 || error.status === 403) {
+      showConnection("QRコードが必要です", "前回の認証から1時間を超えています。PC側で新しいQRコードを生成して読み取ってください。", { forget: true });
+    } else {
+      showConnection("PCへ再接続しています", "ネットワークの復帰を待っています。この画面のまま自動的に再試行します。", { retry: true, forget: Boolean(state.credentials), connectionState: "reconnecting" });
+      scheduleReconnect();
+    }
+  } finally {
+    state.reconnectInFlight = false;
   }
 }
 
@@ -1678,7 +1745,11 @@ document.addEventListener("click", (event) => {
 }, true);
 mobileHaptics.attach(document);
 document.querySelectorAll("[data-close-dialog]").forEach((button) => button.addEventListener("click", () => button.closest("dialog").close()));
-retryButton.addEventListener("click", reconnect);
+retryButton.addEventListener("click", () => {
+  const hasPairToken = new URLSearchParams(location.search).has("t");
+  if (!state.credentials && hasPairToken) initialize();
+  else reconnect();
+});
 forgetButton.addEventListener("click", () => { clearCredentials(); location.href = "/"; });
 
 document.addEventListener("visibilitychange", () => {

@@ -207,7 +207,11 @@ function renderConnection() {
     const routeKind = networkKindLabels[connection.kind] || connection.kind || "Network";
     const routeAddress = connection.local_address || connection.requested_host || "不明";
     const routeInterface = connection.interface ? ` · ${connection.interface}` : "";
-    $("#activeRoute").textContent = `${routeKind}${routeInterface} · ${routeAddress}`;
+    const replyKind = networkKindLabels[connection.reply_kind] || connection.reply_kind || "Network";
+    const replyRoute = connection.reply_interface && connection.reply_interface !== connection.interface
+      ? ` → OS返信 ${replyKind} · ${connection.reply_interface}`
+      : "";
+    $("#activeRoute").textContent = `${routeKind}${routeInterface} · ${routeAddress}${replyRoute}`;
     $("#activeClient").textContent = connection.client_address || "不明";
   } else {
     $("#activeRoute").textContent = "未接続";
@@ -234,6 +238,7 @@ function renderConnection() {
 
 function renderNetworkRoutes() {
   const container = $("#networkRouteList");
+  const warning = $("#networkRouteWarning");
   container.replaceChildren();
   const addresses = state.payload?.network_addresses || [];
   if (!addresses.length) {
@@ -241,6 +246,7 @@ function renderNetworkRoutes() {
     empty.className = "network-route-empty";
     empty.textContent = "利用可能なIPv4経路が見つかりません。ネットワーク接続を確認して再検出してください。";
     container.append(empty);
+    warning.hidden = true;
     return;
   }
   for (const item of addresses) {
@@ -248,6 +254,8 @@ function renderNetworkRoutes() {
     button.type = "button";
     button.className = "network-route";
     button.classList.toggle("selected", item.address === $("#addressSelect").value);
+    button.classList.toggle("route-conflict", (item.conflicting_interfaces || []).length > 1);
+    button.classList.toggle("route-preferred", Boolean(item.route_preferred));
     const kind = document.createElement("span");
     kind.className = "network-route-kind";
     kind.textContent = networkKindLabels[item.kind] || item.kind;
@@ -256,7 +264,9 @@ function renderNetworkRoutes() {
     const address = document.createElement("strong");
     address.textContent = item.prefix_length == null ? item.address : `${item.address}/${item.prefix_length}`;
     const name = document.createElement("small");
-    name.textContent = item.interface;
+    const metric = item.route_metric == null ? "" : ` · metric ${item.route_metric}`;
+    const preferred = item.conflicting_interfaces?.length > 1 && item.route_preferred ? " · OS優先" : "";
+    name.textContent = `${item.interface}${metric}${preferred}`;
     detail.append(address, name);
     button.append(kind, detail);
     button.addEventListener("click", () => {
@@ -265,6 +275,21 @@ function renderNetworkRoutes() {
       generateQr({ quiet: true });
     });
     container.append(button);
+  }
+  const selected = addresses.find((item) => item.address === $("#addressSelect").value);
+  const conflicts = selected?.conflicting_interfaces || [];
+  if (conflicts.length > 1) {
+    warning.hidden = false;
+    if (selected.route_preferred) {
+      warning.textContent = `同じネットワークに ${conflicts.join(" / ")} があります。この経路は現在のOS優先経路ですが、安定性のため不要な側を切断してください。`;
+    } else {
+      const preferredRoute = addresses.find((item) => item.network === selected.network && item.route_preferred);
+      const preferredName = preferredRoute?.kind === "ethernet" ? "Ethernet" : preferredRoute?.interface;
+      warning.textContent = `経路が競合しています。${selected.interface}を選んでも、OSの返信は${preferredRoute?.interface || "別のインターフェース"}を通る可能性があります。安定させるには${preferredRoute ? `${preferredName}を選ぶか、` : ""}使わない側を切断してください。`;
+    }
+  } else {
+    warning.hidden = true;
+    warning.textContent = "";
   }
 }
 

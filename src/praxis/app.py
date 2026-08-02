@@ -210,10 +210,21 @@ def _describe_websocket_connection(websocket: WebSocket) -> dict[str, Any]:
         else ""
     )
     requested_host = urlparse(f"//{websocket.headers.get('host', '')}").hostname or ""
-    local_addresses = {item.address: item for item in discover_ipv4_addresses()}
+    discovered_addresses = discover_ipv4_addresses()
+    local_addresses = {item.address: item for item in discovered_addresses}
     if local_address not in local_addresses and requested_host in local_addresses:
         local_address = requested_host
     route = local_addresses.get(local_address)
+    reply_route = route
+    if route and not route.route_preferred and route.conflicting_interfaces:
+        reply_route = next(
+            (
+                item
+                for item in discovered_addresses
+                if item.network == route.network and item.route_preferred
+            ),
+            route,
+        )
     return {
         "client_address": client_address,
         "client_port": client_port,
@@ -221,6 +232,9 @@ def _describe_websocket_connection(websocket: WebSocket) -> dict[str, Any]:
         "requested_host": requested_host,
         "interface": route.interface if route else "",
         "kind": route.kind if route else "network",
+        "reply_interface": reply_route.interface if reply_route else "",
+        "reply_kind": reply_route.kind if reply_route else "network",
+        "route_conflict": bool(route and route.conflicting_interfaces),
         "connected_at": utc_now_iso(),
     }
 

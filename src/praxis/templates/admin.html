@@ -8,7 +8,7 @@
   <title>Praxis — PC設定</title>
   <link rel="icon" href="/static/favicon.ico?v=2" sizes="any">
   <link rel="stylesheet" href="/static/base.css?v=7">
-  <link rel="stylesheet" href="/static/admin.css?v=13">
+  <link rel="stylesheet" href="/static/admin.css?v=14">
 </head>
 <body class="admin-body">
   <header class="admin-header">
@@ -60,6 +60,7 @@
               <button id="refreshNetworksButton" class="text-button compact" type="button">再検出</button>
             </div>
             <div id="networkRouteList" class="network-route-list" aria-live="polite"></div>
+            <div id="networkRouteWarning" class="network-route-warning" role="status" hidden></div>
             <p id="qrExpiry" class="fine-print"></p>
             <p class="fine-print">iPhoneではQRを読み取ったあと、Safariでページを開き「接続を開始」を押します。パスワードは使用時または期限切れで無効になります。</p>
           </article>
@@ -173,6 +174,6 @@
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="/static/admin.js?v=15"></script>
+  <script type="module" src="/static/admin.js?v=16"></script>
 </body>
 </html>

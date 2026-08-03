@@ -57,9 +57,9 @@ def test_mobile_boot_does_not_depend_on_haptics_loading() -> None:
     assert "PraxisHaptics?.haptics" in mobile
     assert "/static/boot.js?v=9" in template
     assert "/static/mobile.css?v=19" in template
-    assert "/static/mobile.js?v=38" in template
+    assert "/static/mobile.js?v=39" in template
     assert "/static/haptics.js?v=15" in template
-    assert 'defer src="/static/mobile.js?v=38"' in template
+    assert 'defer src="/static/mobile.js?v=39"' in template
     assert 'history.replaceState(null, "", "/mobile")' in mobile
     assert "await resume(null)" in mobile
 
@@ -175,6 +175,9 @@ def test_keyboard_uses_native_mobile_input_and_stays_above_the_soft_keyboard() -
     assert "KEYBOARD_ACK_TIMEOUT_MS" in mobile
     assert 'case "keyboard_edit_applied"' in mobile
     assert "base_state_version" in mobile
+    assert "keyboard_sync_protocol" in mobile
+    assert "ACK-less legacy mode" in mobile
+    assert "PCから不正な同期応答" not in mobile
     assert 'message.source === "desktop"' in mobile
     assert 'class="keyboard-resync"' in mobile
     assert "resetKeyboardSession(input)" in mobile

@@ -140,6 +140,7 @@ async def simulate_mobile_signals() -> dict[str, Any]:
                             "request_id": "smoke-keyboard-sync",
                             "session_id": "smoke-keyboard-session",
                             "component_id": keyboard_component_id,
+                            "keyboard_sync_protocol": 2,
                         }
                     )
                 )

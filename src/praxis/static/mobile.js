@@ -533,6 +533,7 @@ function renderKeyboard(component) {
   input._stateVersion = null;
   input._lastAckedVersion = null;
   input._lastSentVersion = null;
+  input._syncProtocol = Number(state.bootstrap?.server?.keyboard_sync_protocol) >= 2 ? 2 : 1;
   input._pendingServerValue = null;
   input._updateKeyboardDisplay = () => {
     count.textContent = `${splitGraphemes(input.value).length}文字`;
@@ -580,8 +581,12 @@ function renderKeyboard(component) {
       input._sentValue = nextValue;
       input._stateVersion = nextVersion;
       input._lastSentVersion = nextVersion;
-      status.textContent = "PCへ反映中…";
-      startAckTimer();
+      if (input._syncProtocol >= 2) {
+        status.textContent = "PCへ反映中…";
+        startAckTimer();
+      } else {
+        status.textContent = "送信済み";
+      }
     }
   };
   const syncValue = (event = null, { immediate = false } = {}) => {
@@ -620,6 +625,7 @@ function renderKeyboard(component) {
     input._stateVersion = null;
     input._lastAckedVersion = null;
     input._lastSentVersion = null;
+    input._syncProtocol = Number(state.bootstrap?.server?.keyboard_sync_protocol) >= 2 ? 2 : 1;
     input._pendingServerValue = null;
     status.textContent = "同期中…";
     const sent = send({
@@ -627,6 +633,7 @@ function renderKeyboard(component) {
       request_id: uid("keyboard_sync"),
       session_id: sessionId,
       component_id: component.id,
+      keyboard_sync_protocol: 2,
     });
     if (!sent) {
       resetKeyboardSession(input, { blur: true, notify: false });
@@ -1896,11 +1903,12 @@ function handleMessage(message) {
       const input = state.activeKeyboardInput;
       if (!input || message.session_id !== state.activeKeyboardSessionId) break;
       const serverValue = String(message.text || "").replace(/\r\n?/g, "\n");
-      const stateVersion = Number(message.state_version);
+      let stateVersion = Number(message.state_version);
       if (!Number.isInteger(stateVersion) || stateVersion < 0) {
-        resetKeyboardSession(undefined, { blur: true });
-        toast("PCから不正な同期応答を受信したため、キーボードをリセットしました。", true);
-        break;
+        // A pre-v2 PC process can keep serving newly updated static files until
+        // it is restarted. Continue in ACK-less legacy mode for that session.
+        input._syncProtocol = 1;
+        stateVersion = Number.isInteger(input._stateVersion) ? input._stateVersion : 0;
       }
       if (
         Number.isInteger(input._lastAckedVersion)
@@ -1944,6 +1952,7 @@ function handleMessage(message) {
       if (!input || message.session_id !== state.activeKeyboardSessionId) break;
       const stateVersion = Number(message.state_version);
       if (!Number.isInteger(stateVersion) || stateVersion < 0) break;
+      input._syncProtocol = 2;
       if (
         !Number.isInteger(input._lastAckedVersion)
         || stateVersion > input._lastAckedVersion

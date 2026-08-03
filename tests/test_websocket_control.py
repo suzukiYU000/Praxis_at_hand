@@ -91,6 +91,7 @@ def test_native_mobile_keyboard_sends_tail_edits_to_the_active_pc_field(
                 "request_id": "keyboard_sync_1",
                 "session_id": "session_1",
                 "component_id": keyboard_component.id,
+                "keyboard_sync_protocol": 2,
             }
         )
         synced = websocket.receive_json()
@@ -137,6 +138,57 @@ def test_native_mobile_keyboard_sends_tail_edits_to_the_active_pc_field(
     assert ("edit_text", 5, "world\n") in backend.events
 
 
+def test_legacy_mobile_keyboard_edit_remains_usable_during_rolling_update(
+    client: TestClient, app, monkeypatch
+) -> None:
+    paired = pair_device(client, app)
+    backend = app.state.runtime.input_backend
+    keyboard_component = next(
+        component
+        for profile in app.state.runtime.store.config.profiles
+        for workspace in profile.workspaces
+        for component in workspace.components
+        if component.type == "keyboard"
+    )
+    app.state.runtime.capabilities["clipboard"] = {"supported": True}
+
+    async def capture_active_text() -> str:
+        return "legacy"
+
+    async def edit_active_text(delete_before: int, text: str) -> None:
+        backend.edit_text(delete_before, text)
+
+    monkeypatch.setattr(app.state.runtime.actions, "capture_active_text", capture_active_text)
+    monkeypatch.setattr(app.state.runtime.actions, "edit_active_text", edit_active_text)
+
+    with client.websocket_connect(f"/ws/mobile?session={paired['session_token']}") as websocket:
+        bootstrap = websocket.receive_json()
+        assert bootstrap["payload"]["server"]["keyboard_sync_protocol"] == 2
+        websocket.send_json(
+            {
+                "type": "keyboard_activate",
+                "request_id": "legacy_keyboard_sync",
+                "session_id": "legacy_session",
+                "component_id": keyboard_component.id,
+            }
+        )
+        assert websocket.receive_json()["text"] == "legacy"
+        websocket.send_json(
+            {
+                "type": "keyboard_edit",
+                "request_id": "legacy_keyboard_edit",
+                "session_id": "legacy_session",
+                "component_id": keyboard_component.id,
+                "delete_before": 0,
+                "text": " input",
+            }
+        )
+        websocket.send_json({"type": "heartbeat"})
+        assert websocket.receive_json()["type"] == "heartbeat"
+
+    assert ("edit_text", 0, " input") in backend.events
+
+
 def test_desktop_typing_refreshes_the_active_mobile_keyboard(
     client: TestClient, app, monkeypatch
 ) -> None:
@@ -164,6 +216,7 @@ def test_desktop_typing_refreshes_the_active_mobile_keyboard(
                 "request_id": "keyboard_sync_desktop",
                 "session_id": "session_desktop",
                 "component_id": keyboard_component.id,
+                "keyboard_sync_protocol": 2,
             }
         )
         initial = websocket.receive_json()
@@ -211,6 +264,7 @@ def test_keyboard_state_version_conflict_resets_without_applying_edit(
                 "request_id": "keyboard_sync_conflict",
                 "session_id": "session_conflict",
                 "component_id": keyboard_component.id,
+                "keyboard_sync_protocol": 2,
             }
         )
         assert websocket.receive_json()["state_version"] == 0
@@ -263,6 +317,7 @@ def test_keyboard_delta_mismatch_resets_without_applying_edit(
                 "request_id": "keyboard_sync_invalid",
                 "session_id": "session_invalid",
                 "component_id": keyboard_component.id,
+                "keyboard_sync_protocol": 2,
             }
         )
         assert websocket.receive_json()["state_version"] == 0
@@ -313,6 +368,7 @@ def test_desktop_focus_activity_resets_the_active_mobile_keyboard(
                 "request_id": "keyboard_sync_reset",
                 "session_id": "session_reset",
                 "component_id": keyboard_component.id,
+                "keyboard_sync_protocol": 2,
             }
         )
         assert websocket.receive_json()["type"] == "keyboard_value"

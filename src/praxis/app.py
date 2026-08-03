@@ -75,6 +75,7 @@ PAIRING_SCAN_GRACE_SECONDS = 600
 ADMIN_TOKEN_HEADER = "X-Praxis-Admin-Token"
 KEYBOARD_DESKTOP_SYNC_DEBOUNCE_SECONDS = 0.18
 KEYBOARD_CAPTURE_TIMEOUT_SECONDS = 4.0
+KEYBOARD_SYNC_PROTOCOL_VERSION = 2
 LifecycleAction = Literal["restart", "shutdown"]
 LifecycleHandler = Callable[[LifecycleAction], None]
 
@@ -165,6 +166,7 @@ class Runtime:
     active_keyboard_component_id: str | None = None
     active_keyboard_state_version: int = 0
     active_keyboard_value: str | None = None
+    active_keyboard_protocol: int = KEYBOARD_SYNC_PROTOCOL_VERSION
     keyboard_refresh_task: asyncio.Task[None] | None = None
 
     @property
@@ -185,6 +187,7 @@ class Runtime:
             self.active_keyboard_component_id = None
             self.active_keyboard_state_version = 0
             self.active_keyboard_value = None
+            self.active_keyboard_protocol = KEYBOARD_SYNC_PROTOCOL_VERSION
             refresh_task = self.keyboard_refresh_task
             self.keyboard_refresh_task = None
         if refresh_task:
@@ -972,6 +975,7 @@ def create_app(
             runtime.active_keyboard_component_id = None
             runtime.active_keyboard_state_version = 0
             runtime.active_keyboard_value = None
+            runtime.active_keyboard_protocol = KEYBOARD_SYNC_PROTOCOL_VERSION
             refresh_task = runtime.keyboard_refresh_task
             runtime.keyboard_refresh_task = None
         if refresh_task:
@@ -1004,6 +1008,7 @@ def create_app(
                     runtime.active_keyboard_component_id = None
                     runtime.active_keyboard_state_version = 0
                     runtime.active_keyboard_value = None
+                    runtime.active_keyboard_protocol = KEYBOARD_SYNC_PROTOCOL_VERSION
                     refresh_task = runtime.keyboard_refresh_task
                     runtime.keyboard_refresh_task = None
                     cleared_keyboard = True
@@ -1050,6 +1055,7 @@ def build_mobile_payload(runtime: Runtime, device: Device) -> dict[str, Any]:
             "hide_unsupported": config.server.hide_unsupported_mobile_components,
             "max_upload_mb": config.server.max_upload_mb,
             "transfer_directory": str(_transfer_directory(runtime)),
+            "keyboard_sync_protocol": KEYBOARD_SYNC_PROTOCOL_VERSION,
         },
         "device": {
             "id": device.id,
@@ -1161,6 +1167,7 @@ async def _reset_active_keyboard(
     runtime.active_keyboard_component_id = None
     runtime.active_keyboard_state_version = 0
     runtime.active_keyboard_value = None
+    runtime.active_keyboard_protocol = KEYBOARD_SYNC_PROTOCOL_VERSION
     runtime.actions.cancel_active_text_edit()  # type: ignore[union-attr]
     await _send_active(
         runtime,
@@ -1339,6 +1346,14 @@ async def handle_mobile_message(
         runtime.active_keyboard_component_id = component.id
         runtime.active_keyboard_state_version = 0
         runtime.active_keyboard_value = None
+        protocol_raw = message.get("keyboard_sync_protocol")
+        runtime.active_keyboard_protocol = (
+            KEYBOARD_SYNC_PROTOCOL_VERSION
+            if isinstance(protocol_raw, int)
+            and not isinstance(protocol_raw, bool)
+            and protocol_raw >= KEYBOARD_SYNC_PROTOCOL_VERSION
+            else 1
+        )
         runtime.actions.cancel_active_text_edit()  # type: ignore[union-attr]
         _cancel_keyboard_refresh(runtime)
         activation_version = runtime.active_keyboard_state_version
@@ -1371,6 +1386,7 @@ async def handle_mobile_message(
                 runtime.active_keyboard_component_id = None
                 runtime.active_keyboard_state_version = 0
                 runtime.active_keyboard_value = None
+                runtime.active_keyboard_protocol = KEYBOARD_SYNC_PROTOCOL_VERSION
             await websocket.send_json({"type": "error", "request_id": request_id, "message": f"PC入力欄を同期できません: {exc}"})
         return False
 
@@ -1382,6 +1398,7 @@ async def handle_mobile_message(
             runtime.active_keyboard_component_id = None
             runtime.active_keyboard_state_version = 0
             runtime.active_keyboard_value = None
+            runtime.active_keyboard_protocol = KEYBOARD_SYNC_PROTOCOL_VERSION
             runtime.actions.cancel_active_text_edit()  # type: ignore[union-attr]
         return False
 
@@ -1424,6 +1441,18 @@ async def handle_mobile_message(
             return False
         delete_before = delete_raw
         text = text_raw
+        if runtime.active_keyboard_protocol < KEYBOARD_SYNC_PROTOCOL_VERSION:
+            if delete_before or text:
+                try:
+                    await runtime.actions.edit_active_text(delete_before, text)  # type: ignore[union-attr]
+                except Exception as exc:
+                    await _reset_active_keyboard(
+                        runtime,
+                        "edit_failed",
+                        expected_session_id=session_id,
+                    )
+                    await websocket.send_json({"type": "error", "request_id": request_id, "message": f"キーボード入力を送信できません: {exc}"})
+            return False
         retained_text = message.get("retained_text")
         removed_text = message.get("removed_text")
         base_version_raw = message.get("base_state_version")

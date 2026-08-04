@@ -64,7 +64,7 @@ def linux_entry(project_root: Path) -> str:
             f'Exec="{_desktop_value(str(run_script))}"',
             f"Path={_desktop_value(str(project_root))}",
             f"Icon={_desktop_value(str(icon))}",
-            "Terminal=true",
+            "Terminal=false",
             "Categories=Utility;Network;",
             "StartupNotify=true",
             "",
@@ -82,7 +82,7 @@ def windows_shortcut_command(
     run_script = project_root / "scripts" / "run.ps1"
     icon = project_root / "assets" / "brand" / "praxis-icon.ico"
     arguments = subprocess.list2cmdline(
-        ["-NoExit", "-ExecutionPolicy", "Bypass", "-File", str(run_script)]
+        ["-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", str(run_script)]
     )
     return "; ".join(
         [

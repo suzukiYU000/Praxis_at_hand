@@ -35,6 +35,7 @@ from fastapi import (
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.middleware.gzip import GZipMiddleware
 
 from . import __version__
 from .actions import ActionRunner
@@ -54,7 +55,11 @@ from .models import (
     SessionResponse,
     utc_now_iso,
 )
-from .network import choose_advertise_host, discover_ipv4_addresses
+from .network import (
+    choose_advertise_host,
+    discover_ipv4_addresses,
+    pairing_ipv4_addresses,
+)
 from .platform_paths import PathOpenUnavailableError, open_path
 from .security import (
     PairTokenManager,
@@ -176,6 +181,23 @@ class Runtime:
     @property
     def base_url(self) -> str:
         return f"{self.scheme}://{self.advertise_host}:{self.port}"
+
+    @property
+    def preferred_advertise_host(self) -> str:
+        preferred = self.store.config.server.preferred_advertise_host or self.advertise_host
+        routes = pairing_ipv4_addresses(discover_ipv4_addresses())
+        available = {item.address for item in routes}
+        if self.mdns_status and self.mdns_status.supported:
+            available.add(self.mdns_status.hostname)
+        if preferred in available:
+            return preferred
+        if self.advertise_host in available:
+            return self.advertise_host
+        return routes[0].address if routes else self.advertise_host
+
+    @property
+    def pairing_base_url(self) -> str:
+        return f"{self.scheme}://{self.preferred_advertise_host}:{self.port}"
 
     async def disconnect_active(self, code: int = 4000, reason: str = "PCから切断されました") -> None:
         async with self.active_lock:
@@ -318,6 +340,31 @@ def _describe_websocket_connection(websocket: WebSocket) -> dict[str, Any]:
     }
 
 
+def _remember_successful_advertise_host(
+    runtime: Runtime,
+    connection: dict[str, Any],
+) -> None:
+    """Prefer a host that a mobile browser has proved it can reach."""
+    requested_host = str(connection.get("requested_host") or "").rstrip(".").lower()
+    if not requested_host:
+        return
+    available_hosts = {
+        item.address.lower()
+        for item in pairing_ipv4_addresses(discover_ipv4_addresses())
+    }
+    if runtime.mdns_status and runtime.mdns_status.supported:
+        available_hosts.add(runtime.mdns_status.hostname.rstrip(".").lower())
+    if requested_host in available_hosts:
+        if runtime.store.config.server.preferred_advertise_host != requested_host:
+            runtime.store.mutate(
+                lambda config: setattr(
+                    config.server,
+                    "preferred_advertise_host",
+                    requested_host,
+                )
+            )
+
+
 def _safe_filename(name: str) -> str:
     name = Path(name).name.strip().replace("\x00", "")
     cleaned = SAFE_FILENAME_RE.sub("_", name).strip("._")
@@ -425,7 +472,29 @@ def create_app(
     store = ConfigStore(data_dir)
     resolved_project_dir = Path(project_dir or PROJECT_DIR).resolve()
     ensure_local_asset_directories()
-    resolved_host = choose_advertise_host(advertise_host)
+    discovered_addresses = discover_ipv4_addresses()
+    pairing_addresses = pairing_ipv4_addresses(discovered_addresses)
+    available_hosts = {item.address for item in pairing_addresses}
+    stable_hosts = (
+        {f"{store.config.server.local_hostname}.local"}
+        if enable_mdns
+        else set()
+    )
+    valid_preferred_hosts = available_hosts | stable_hosts
+    stored_host = store.config.server.preferred_advertise_host
+    selected_host = advertise_host
+    if selected_host is None and stored_host in valid_preferred_hosts:
+        selected_host = stored_host
+    resolved_host = choose_advertise_host(selected_host)
+    saved_host = resolved_host if resolved_host in valid_preferred_hosts else None
+    if stored_host != saved_host:
+        store.mutate(
+            lambda config: setattr(
+                config.server,
+                "preferred_advertise_host",
+                saved_host,
+            )
+        )
     capabilities = detect_capabilities(mock_input=mock_input)
     try:
         input_backend = _make_input_backend(mock_input)
@@ -464,7 +533,7 @@ def create_app(
         runtime.mdns_advertiser = MdnsAdvertiser(
             hostname=server_settings.local_hostname,
             port=port,
-            addresses=discover_ipv4_addresses(),
+            addresses=pairing_addresses,
             display_name=server_settings.display_name,
             scheme=scheme,
         )
@@ -485,17 +554,20 @@ def create_app(
         runtime.input_backend.start_activity_monitor(desktop_activity)  # type: ignore[union-attr]
         if runtime.mdns_advertiser:
             runtime.mdns_status = await asyncio.to_thread(runtime.mdns_advertiser.start)
-        yield
-        runtime.input_backend.stop_activity_monitor()  # type: ignore[union-attr]
-        runtime.event_loop = None
-        await runtime.disconnect_active(code=1001, reason="Server shutdown")
-        if runtime.actions:
-            runtime.actions.stop()
-        if runtime.mdns_advertiser:
-            await asyncio.to_thread(runtime.mdns_advertiser.stop)
+        try:
+            yield
+        finally:
+            runtime.input_backend.stop_activity_monitor()  # type: ignore[union-attr]
+            runtime.event_loop = None
+            await runtime.disconnect_active(code=1001, reason="Server shutdown")
+            if runtime.actions:
+                runtime.actions.stop()
+            if runtime.mdns_advertiser:
+                await asyncio.to_thread(runtime.mdns_advertiser.stop)
 
     app = FastAPI(title="Praxis", version=__version__, lifespan=lifespan)
     app.state.runtime = runtime
+    app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=5)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -525,8 +597,15 @@ def create_app(
             "frame-ancestors 'none'; "
             "form-action 'self'",
         )
-        if (
-            request.url.path.startswith(("/api/", "/static/"))
+        if request.url.path.startswith("/static/"):
+            cache_control = (
+                "public, max-age=31536000, immutable"
+                if request.query_params.get("v")
+                else "public, max-age=0, must-revalidate"
+            )
+            response.headers.setdefault("Cache-Control", cache_control)
+        elif (
+            request.url.path.startswith("/api/")
             or request.url.path.startswith("/user-icons/")
             or request.url.path in {
                 "/",
@@ -664,6 +743,7 @@ def create_app(
             device_secret=device_secret,
             session_token=session.token,
             expires_at=_iso(session.expires_at),
+            bootstrap=build_mobile_payload(runtime, device),
         )
 
     @app.post("/api/resume", response_model=SessionResponse)
@@ -692,6 +772,7 @@ def create_app(
             device_id=device.id,
             session_token=session.token,
             expires_at=_iso(session.expires_at),
+            bootstrap=build_mobile_payload(runtime, device),
         )
 
     @app.get("/api/mobile/bootstrap")
@@ -842,16 +923,26 @@ def create_app(
 
     @app.post("/api/admin/pairing", dependencies=[Depends(require_admin)])
     async def create_pairing(payload: PairingRequest) -> dict[str, Any]:
-        host = payload.advertise_host or runtime.advertise_host
-        available = {item.address for item in discover_ipv4_addresses()} | {"127.0.0.1", runtime.advertise_host}
+        host = payload.advertise_host or runtime.preferred_advertise_host
+        available = {
+            item.address
+            for item in pairing_ipv4_addresses(discover_ipv4_addresses())
+        }
         if runtime.mdns_status and runtime.mdns_status.supported:
             available.add(runtime.mdns_status.hostname)
         if host not in available and not runtime.testing:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="PC上で確認できないアドレスです。")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="現在利用できない接続経路です。LANまたはTailscaleの接続を確認してください。",
+            )
+        if payload.advertise_host and runtime.store.config.server.preferred_advertise_host != host:
+            runtime.store.mutate(
+                lambda config: setattr(config.server, "preferred_advertise_host", host)
+            )
         token = runtime.pair_tokens.current() or runtime.pair_tokens.issue(
             PAIRING_QR_TTL_SECONDS
         )
-        url = f"{runtime.scheme}://{host}:{runtime.port}/pair/start?t={token.value}"
+        url = f"{runtime.scheme}://{host}:{runtime.port}/pair?t={token.value}"
         return {"url": url, "expires_at": _iso(token.expires_at), "qr_data_url": _pair_qr_data_url(url)}
 
     @app.post("/api/admin/disconnect", dependencies=[Depends(require_admin)])
@@ -962,6 +1053,7 @@ def create_app(
             return
 
         await websocket.accept()
+        connection = _describe_websocket_connection(websocket)
         async with runtime.active_lock:
             if runtime.active_socket and runtime.active_device_id != device.id:
                 await websocket.send_json({"type": "busy", "message": "別の端末が接続中です。"})
@@ -970,7 +1062,7 @@ def create_app(
             old_socket = runtime.active_socket if runtime.active_device_id == device.id else None
             runtime.active_socket = websocket
             runtime.active_device_id = device.id
-            runtime.active_connection = _describe_websocket_connection(websocket)
+            runtime.active_connection = connection
             runtime.active_keyboard_session_id = None
             runtime.active_keyboard_component_id = None
             runtime.active_keyboard_state_version = 0
@@ -978,6 +1070,7 @@ def create_app(
             runtime.active_keyboard_protocol = KEYBOARD_SYNC_PROTOCOL_VERSION
             refresh_task = runtime.keyboard_refresh_task
             runtime.keyboard_refresh_task = None
+        _remember_successful_advertise_host(runtime, connection)
         if refresh_task:
             refresh_task.cancel()
         runtime.actions.cancel_active_text_edit()  # type: ignore[union-attr]
@@ -986,7 +1079,12 @@ def create_app(
                 await old_socket.close(code=4001, reason="Reconnected")
             except Exception:
                 pass
-        await websocket.send_json({"type": "bootstrap", "payload": build_mobile_payload(runtime, device)})
+        if websocket.query_params.get("bootstrapped") == "1":
+            await websocket.send_json({"type": "connected"})
+        else:
+            await websocket.send_json(
+                {"type": "bootstrap", "payload": build_mobile_payload(runtime, device)}
+            )
 
         try:
             while True:
@@ -1074,7 +1172,17 @@ def build_mobile_payload(runtime: Runtime, device: Device) -> dict[str, Any]:
 def build_admin_payload(runtime: Runtime) -> dict[str, Any]:
     config = runtime.store.config
     current_pair_token = runtime.pair_tokens.current()
-    addresses = [item.__dict__ for item in discover_ipv4_addresses()]
+    discovered_addresses = discover_ipv4_addresses()
+    pairing_addresses = {
+        item.address for item in pairing_ipv4_addresses(discovered_addresses)
+    }
+    addresses = [
+        {
+            **item.__dict__,
+            "pairing_eligible": item.address in pairing_addresses,
+        }
+        for item in discovered_addresses
+    ]
     if runtime.mdns_status and runtime.mdns_status.supported:
         addresses.insert(
             0,
@@ -1082,6 +1190,7 @@ def build_admin_payload(runtime: Runtime) -> dict[str, Any]:
                 "interface": "mDNS",
                 "address": runtime.mdns_status.hostname,
                 "kind": "stable",
+                "pairing_eligible": True,
             },
         )
     presets = []
@@ -1107,6 +1216,7 @@ def build_admin_payload(runtime: Runtime) -> dict[str, Any]:
         "server": {
             "base_url": runtime.base_url,
             "advertise_host": runtime.advertise_host,
+            "preferred_advertise_host": runtime.preferred_advertise_host,
             "bind_host": runtime.bind_host,
             "port": runtime.port,
             "scheme": runtime.scheme,

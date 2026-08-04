@@ -44,6 +44,7 @@ DEFAULT_PERMISSIONS = [
 class ServerSettings(BaseModel):
     display_name: str = "Praxis"
     local_hostname: str = Field(default_factory=lambda: f"praxis-{uuid4().hex[:8]}")
+    preferred_advertise_host: str | None = None
     transfer_directory: str = "share"
     max_upload_mb: int = Field(default=100, ge=1, le=2048)
     session_ttl_hours: int = Field(default=168, ge=1, le=24 * 365)
@@ -61,7 +62,6 @@ class ServerSettings(BaseModel):
         if any(not (char.isascii() and (char.isalnum() or char == "-")) for char in cleaned):
             raise ValueError("local_hostname may contain only ASCII letters, digits, and hyphens")
         return cleaned
-
 
 class Device(BaseModel):
     id: str = Field(default_factory=lambda: new_id("device"))
@@ -263,6 +263,7 @@ class SessionResponse(BaseModel):
     device_secret: str | None = None
     session_token: str
     expires_at: str
+    bootstrap: dict[str, Any] | None = None
 
 
 class ActionResult(BaseModel):

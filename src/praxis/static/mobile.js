@@ -13,8 +13,8 @@ const createHapticRateLimiter =
   (() => Object.freeze({ trigger() { return false; }, reset() {} }));
 const STORAGE_KEY = "praxis.device.v1";
 const LEGACY_STORAGE_KEY = ["local", "deck.device.v1"].join("");
-const API_TIMEOUT_MS = 8000;
-const WS_CONNECT_TIMEOUT_MS = 8000;
+const API_TIMEOUT_MS = 5000;
+const WS_CONNECT_TIMEOUT_MS = 5000;
 const HEARTBEAT_INTERVAL_MS = 10000;
 const HEARTBEAT_TIMEOUT_MS = 26000;
 const KEYBOARD_SYNC_TIMEOUT_MS = 5000;
@@ -177,6 +177,7 @@ async function resume(pairToken) {
     body: JSON.stringify(request),
   });
   state.sessionToken = payload.session_token;
+  if (payload.bootstrap) applyBootstrap(payload.bootstrap);
   return true;
 }
 
@@ -191,6 +192,7 @@ async function pair(pairToken) {
     }),
   });
   state.sessionToken = payload.session_token;
+  if (payload.bootstrap) applyBootstrap(payload.bootstrap);
   saveCredentials({
     device_id: payload.device_id,
     device_secret: payload.device_secret,
@@ -200,9 +202,9 @@ async function pair(pairToken) {
 
 function setConnectionStatus(connectionState) {
   const labels = {
-    connected: "接続中",
-    connecting: "接続中…",
-    reconnecting: "再接続中…",
+    connected: "接続済み",
+    connecting: "接続しています…",
+    reconnecting: "再接続しています…",
     disconnected: "切断",
   };
   const nextState = labels[connectionState] ? connectionState : "disconnected";
@@ -229,7 +231,7 @@ function hideConnection(connectionState = "connected") {
 
 async function initialize() {
   globalThis.PraxisBoot?.mark("initialize_started");
-  showConnection("PCへ接続しています", "同じネットワーク上のPraxisを確認しています。", { connectionState: "connecting" });
+  showConnection("PCへ接続しています", "利用可能な通信経路を確認しています。", { connectionState: "connecting" });
   state.credentials = loadCredentials();
   const pairToken = new URLSearchParams(location.search).get("t");
   try {
@@ -251,9 +253,11 @@ async function initialize() {
       globalThis.PraxisBoot?.mark("pair_complete");
     }
     history.replaceState(null, "", "/mobile");
-    const bootstrap = await api("/api/mobile/bootstrap");
+    if (!state.bootstrap) {
+      const bootstrap = await api("/api/mobile/bootstrap");
+      applyBootstrap(bootstrap);
+    }
     globalThis.PraxisBoot?.mark("bootstrap_complete");
-    applyBootstrap(bootstrap);
     connectWebSocket();
   } catch (error) {
     showConnection("接続できませんでした", String(error.message || error), { retry: true, forget: Boolean(state.credentials) });
@@ -1750,24 +1754,34 @@ function connectWebSocket() {
   clearTimeout(state.reconnectTimer);
   clearInterval(state.heartbeatTimer);
   clearTimeout(state.wsConnectTimer);
-  if (!state.visible || !state.sessionToken) return;
+  // Safari can report a freshly opened QR destination as hidden during the
+  // camera-to-browser handoff. Authentication has already succeeded here, so
+  // start the first socket even before the first visibilitychange event.
+  if (!state.sessionToken) return;
   const previousSocket = state.ws;
   state.ws = null;
   if (previousSocket?.readyState === WebSocket.OPEN || previousSocket?.readyState === WebSocket.CONNECTING) {
     previousSocket.close(4001, "Superseded");
   }
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${protocol}//${location.host}/ws/mobile?session=${encodeURIComponent(state.sessionToken)}`);
+  const bootstrapped = Boolean(state.bootstrap);
+  const ws = new WebSocket(
+    `${protocol}//${location.host}/ws/mobile?session=${encodeURIComponent(state.sessionToken)}&bootstrapped=${bootstrapped ? "1" : "0"}`,
+  );
+  let bootstrapReceived = bootstrapped;
   state.ws = ws;
   state.wsConnectTimer = setTimeout(() => {
-    if (state.ws === ws && ws.readyState !== WebSocket.OPEN) ws.close(4002, "Connection timeout");
+    if (state.ws === ws && (ws.readyState !== WebSocket.OPEN || !bootstrapReceived)) {
+      ws.close(4002, "Connection timeout");
+    }
   }, WS_CONNECT_TIMEOUT_MS);
   ws.addEventListener("open", () => {
     if (state.ws !== ws) return;
-    clearTimeout(state.wsConnectTimer);
+    if (bootstrapReceived) clearTimeout(state.wsConnectTimer);
     state.lastServerMessageAt = Date.now();
     state.reconnectAttempt = 0;
-    hideConnection();
+    if (bootstrapReceived) hideConnection();
+    else setConnectionStatus("connecting");
     state.heartbeatTimer = setInterval(() => {
       if (Date.now() - state.lastServerMessageAt > HEARTBEAT_TIMEOUT_MS) {
         ws.close(4002, "Heartbeat timeout");
@@ -1779,7 +1793,19 @@ function connectWebSocket() {
   ws.addEventListener("message", (event) => {
     if (state.ws !== ws) return;
     state.lastServerMessageAt = Date.now();
-    handleMessage(JSON.parse(event.data));
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch {
+      ws.close(4002, "Invalid server message");
+      return;
+    }
+    if (message.type === "bootstrap" || message.type === "connected") {
+      bootstrapReceived = true;
+      clearTimeout(state.wsConnectTimer);
+      globalThis.PraxisBoot?.mark("bootstrap_complete");
+    }
+    handleMessage(message);
   });
   ws.addEventListener("close", (event) => {
     if (state.ws !== ws) return;
@@ -1790,14 +1816,20 @@ function connectWebSocket() {
     stopAllSensors();
     resetKeyboardSession(undefined, { blur: true });
     if (!state.visible) return;
-    if (event.code === 4409) {
+    if (event.code === 4401) {
+      state.sessionToken = null;
+      showConnection("セッションを更新しています", "保存済みの端末情報で再認証しています。", { connectionState: "reconnecting" });
+      scheduleReconnect(0);
+    } else if (event.code === 4403) {
+      showConnection("QRコードが必要です", "PC側で端末が有効か確認し、新しいQRコードを読み取ってください。", { forget: true });
+    } else if (event.code === 4409) {
       showConnection("別の端末が接続中です", "PCは同時に1台だけ接続できます。", { retry: true });
     } else if (event.code === 4001) {
       showConnection("別のタブへ接続を移しました", "同じ端末では最後に開いたタブだけを使用します。", { retry: true });
     } else if (event.code === 4000) {
       showConnection("PCから切断されました", "再接続する場合はボタンを押してください。", { retry: true, forget: true });
     } else {
-      showConnection("一時的に切断されました", "PCと同じネットワークに接続されていることを確認してください。", { retry: true, forget: true, connectionState: "reconnecting" });
+      showConnection("一時的に切断されました", "PCと同じLAN、または同じTailscaleに接続されていることを確認してください。", { retry: true, forget: true, connectionState: "reconnecting" });
       scheduleReconnect();
     }
   });
@@ -1807,7 +1839,7 @@ function connectWebSocket() {
 function scheduleReconnect(delay = null) {
   clearTimeout(state.reconnectTimer);
   if (!state.visible) return;
-  const backoff = Math.min(10000, 1000 * 2 ** Math.min(state.reconnectAttempt, 3));
+  const backoff = Math.min(5000, 1000 * 2 ** Math.min(state.reconnectAttempt, 3));
   state.reconnectAttempt += 1;
   state.reconnectTimer = setTimeout(reconnect, delay ?? backoff);
 }
@@ -1818,14 +1850,17 @@ async function reconnect() {
   state.reconnectInFlight = true;
   setConnectionStatus("reconnecting");
   try {
-    try {
-      if (!state.sessionToken) throw new Error("Session expired");
-      await api("/api/mobile/bootstrap");
-    } catch {
-      state.sessionToken = null;
-      await resume(null);
-      await api("/api/mobile/bootstrap");
+    if (!state.sessionToken) {
+      const resumed = await resume(null);
+      if (!resumed) {
+        const error = new Error("保存済みの端末情報がありません。");
+        error.status = 401;
+        throw error;
+      }
+    } else {
+      applyBootstrap(await api("/api/mobile/bootstrap"));
     }
+    if (!state.bootstrap) applyBootstrap(await api("/api/mobile/bootstrap"));
     connectWebSocket();
   } catch (error) {
     if (error.status === 401 || error.status === 403) {

@@ -24,7 +24,8 @@ PIP_DEV_REQUIREMENTS = (
     "ruff>=0.12,<1",
 )
 DEFAULT_PORT = 8765
-WINDOWS_FIREWALL_RULE = "Praxis (TCP {port}, Local subnet)"
+WINDOWS_FIREWALL_RULE = "Praxis (TCP {port}, LAN and Tailscale)"
+TAILSCALE_IPV4_NETWORK = "100.64.0.0/10"
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -41,7 +42,8 @@ def windows_firewall_script(program: Path, port: int) -> str:
             "$existing = Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue",
             "if ($existing) { $existing | Remove-NetFirewallRule }",
             "New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow "
-            f"-Protocol TCP -LocalPort {port} -Profile Any -RemoteAddress LocalSubnet "
+            f"-Protocol TCP -LocalPort {port} -Profile Any "
+            f"-RemoteAddress LocalSubnet,{TAILSCALE_IPV4_NETWORK} "
             f"-Program {_powershell_literal(str(program))} | Out-Null",
         ]
     )
@@ -287,9 +289,12 @@ def linux_local_subnets(
     probe = (
         "import ipaddress,json; "
         "from praxis.network import discover_ipv4_addresses; "
-        "print(json.dumps(sorted({str(ipaddress.ip_network(f'{item.address}/{item.prefix_length}', "
-        "strict=False)) for item in discover_ipv4_addresses() "
-        "if item.prefix_length is not None and item.kind != 'virtual'})))"
+        "routes=discover_ipv4_addresses(); "
+        "subnets={str(ipaddress.ip_network(f'{item.address}/{item.prefix_length}', "
+        "strict=False)) for item in routes "
+        "if item.prefix_length is not None and item.kind in {'usb','wifi','ethernet','network'}}; "
+        f"subnets |= ({{'{TAILSCALE_IPV4_NETWORK}'}} if any(item.kind == 'tailscale' for item in routes) else set()); "
+        "print(json.dumps(sorted(subnets)))"
     )
     result = runner(
         _environment_python_command(project_root, uv, probe),
@@ -415,7 +420,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--firewall",
         action="store_true",
-        help="Praxisへの同一LAN内TCP通信をOSファイアウォールで永続許可",
+        help="PraxisへのLAN／Tailscale内TCP通信をOSファイアウォールで永続許可",
     )
     parser.add_argument(
         "--port",
@@ -447,7 +452,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         tool = f"uv: {uv}" if uv is not None else "標準venv + pip"
         print(f"Praxisのセットアップが完了しました（{tool}）。")
     if firewall:
-        print(f"ファイアウォールを設定しました（{firewall}、TCP {args.port}、ローカルネットワーク限定）。")
+        print(f"ファイアウォールを設定しました（{firewall}、TCP {args.port}、LAN／Tailscale限定）。")
     return 0
 
 

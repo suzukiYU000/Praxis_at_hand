@@ -30,7 +30,7 @@
 - [ ] ZIPを展開
 - [ ] `python setup.py --dev` 成功
 - [ ] `uv run pytest` 成功
-- [ ] Windows/Linuxで `python setup.py --firewall` を実行し、TCP 8765番がローカルサブネットだけに永続許可される
+- [ ] Windows/Linuxで `python setup.py --firewall` を実行し、TCP 8765番がLANとTailscaleの `100.64.0.0/10` だけに永続許可される
 - [ ] WindowsではルールのProgramがPraxisのPython実行ファイルに限定される
 - [ ] Linuxでは稼働中の `ufw` または `firewalld` が選択され、グローバル送信元を許可しない
 - [ ] LinuxはX11/Waylandを記録

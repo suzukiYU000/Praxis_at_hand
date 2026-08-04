@@ -7,6 +7,41 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from praxis.models import Permission
+from praxis.network import NetworkAddress
+
+
+def test_prebootstrapped_mobile_socket_skips_the_duplicate_payload(
+    client: TestClient, app
+) -> None:
+    paired = pair_device(client, app)
+
+    with client.websocket_connect(
+        f"/ws/mobile?session={paired['session_token']}&bootstrapped=1"
+    ) as websocket:
+        assert websocket.receive_json() == {"type": "connected"}
+
+
+def test_successful_mobile_route_becomes_the_preferred_pairing_route(
+    client: TestClient, app, monkeypatch
+) -> None:
+    paired = pair_device(client, app)
+    wifi_host = "192.168.3.180"
+    monkeypatch.setattr(
+        "praxis.app.discover_ipv4_addresses",
+        lambda: [NetworkAddress("wlp3s0", wifi_host, "wifi", 22, "192.168.0.0/22")],
+    )
+
+    with client.websocket_connect(
+        f"/ws/mobile?session={paired['session_token']}",
+        headers={"host": f"{wifi_host}:8765"},
+    ) as websocket:
+        assert websocket.receive_json()["type"] == "bootstrap"
+        state = client.get("/api/admin/state").json()
+        assert state["server"]["preferred_advertise_host"] == wifi_host
+
+    pairing = client.post("/api/admin/pairing", json={}).json()
+    assert pairing["url"].startswith(f"http://{wifi_host}:8765/pair?t=")
+    assert app.state.runtime.store.config.server.preferred_advertise_host == wifi_host
 
 
 def test_admin_can_request_and_receive_a_phone_haptic_test(client: TestClient, app) -> None:

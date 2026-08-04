@@ -25,10 +25,18 @@
 .qr-placeholder { display: grid; place-items: center; color: #6e6e73; padding: 30px; }
 .qr-image[hidden], .qr-placeholder[hidden] { display: none; }
 .qr-panel .field-control, .qr-panel .primary-button { width: min(100%, 420px); }
+.automatic-route { width: min(100%, 420px); display: grid; gap: 3px; padding: 11px 14px; border: 1px solid var(--hairline); border-radius: var(--radius-sm); background: var(--surface-secondary); text-align: left; }
+.automatic-route strong { font-size: .8rem; }
+.automatic-route span { color: var(--muted); font-size: .72rem; overflow-wrap: anywhere; }
+.network-diagnostics { width: min(100%, 420px); text-align: left; }
+.network-diagnostics summary { cursor: pointer; color: var(--muted); font-size: .76rem; font-weight: 650; }
+.network-diagnostics[open] { display: grid; gap: 9px; padding-top: 4px; }
 .route-heading { width: min(100%, 420px); display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: .78rem; font-weight: 600; }
 .text-button.compact { min-height: 34px; padding: 5px 9px; border: 0; cursor: pointer; }
 .network-route-list { width: min(100%, 420px); display: grid; gap: 7px; text-align: left; }
-.network-route { width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; min-height: 46px; padding: 8px 10px; border: 1px solid var(--hairline); border-radius: var(--radius-sm); background: var(--surface-secondary); color: var(--ink); cursor: pointer; text-align: left; }
+.network-route { width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; min-height: 46px; padding: 8px 10px; border: 1px solid var(--hairline); border-radius: var(--radius-sm); background: var(--surface-secondary); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.network-route:hover { border-color: var(--hairline-strong); background: var(--surface); }
+.network-route:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 35%, transparent); outline-offset: 2px; }
 .network-route.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
 .network-route.route-conflict:not(.route-preferred) { border-color: color-mix(in srgb, var(--warning) 45%, var(--hairline)); }
 .network-route-kind { min-width: 64px; padding: 4px 7px; border-radius: var(--radius-pill); background: var(--surface); color: var(--accent); font-size: .68rem; font-weight: 700; text-align: center; text-transform: uppercase; }

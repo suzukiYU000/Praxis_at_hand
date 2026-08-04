@@ -204,7 +204,7 @@ def test_firewall_setup_syncs_when_existing_environment_is_unusable(tmp_path, mo
     assert result is None
 
 
-def test_windows_firewall_rule_is_limited_to_program_port_and_local_subnet(tmp_path) -> None:
+def test_windows_firewall_rule_is_limited_to_program_port_lan_and_tailscale(tmp_path) -> None:
     setup = load_setup_module()
     program = tmp_path / "python.exe"
 
@@ -212,9 +212,28 @@ def test_windows_firewall_rule_is_limited_to_program_port_and_local_subnet(tmp_p
 
     assert "New-NetFirewallRule" in script
     assert "-LocalPort 8765" in script
-    assert "-RemoteAddress LocalSubnet" in script
+    assert "-RemoteAddress LocalSubnet,100.64.0.0/10" in script
     assert f"-Program '{program}'" in script
     assert "-Profile Any" in script
+
+
+def test_linux_firewall_probe_adds_the_tailscale_range_when_active(tmp_path) -> None:
+    setup = load_setup_module()
+    calls = []
+
+    def fake_runner(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout='["100.64.0.0/10"]',
+            stderr="",
+        )
+
+    assert setup.linux_local_subnets(tmp_path, None, runner=fake_runner) == [
+        "100.64.0.0/10"
+    ]
+    assert "100.64.0.0/10" in calls[0][0][-1]
 
 
 def test_windows_firewall_configuration_uses_uac_when_not_elevated(tmp_path, monkeypatch) -> None:

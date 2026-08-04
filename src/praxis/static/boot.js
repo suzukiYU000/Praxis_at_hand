@@ -1,21 +1,13 @@
 (function () {
   "use strict";
 
-  const pending = new Set();
   const boot = {
     mobileStarted: false,
+    events: [],
     mark(stage, details = {}) {
       if (stage === "mobile_started") boot.mobileStarted = true;
-      const image = new Image();
-      pending.add(image);
-      const release = () => pending.delete(image);
-      image.addEventListener("load", release, { once: true });
-      image.addEventListener("error", release, { once: true });
-      const parameters = new URLSearchParams({ client_stage: stage, r: String(Date.now()) });
-      for (const [key, value] of Object.entries(details)) {
-        parameters.set(key, String(value).slice(0, 160));
-      }
-      image.src = `/api/info?${parameters}`;
+      boot.events.push({ stage, details, at: Date.now() });
+      if (boot.events.length > 50) boot.events.shift();
     },
   };
 

@@ -21,13 +21,16 @@ class NetworkAddress:
 
 
 _USB_MARKERS = ("usb", "rndis", "iphone", "android", "ipheth")
-_VPN_MARKERS = ("tailscale", "wireguard", "vpn", "utun", "tun", "tap", "ppp")
+_TAILSCALE_IPV4_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
+_VPN_MARKERS = ("wireguard", "vpn", "utun", "tun", "tap", "ppp")
 _VIRTUAL_MARKERS = ("docker", "veth", "virbr", "vmnet", "vboxnet", "br-")
 
 
 def classify_network_interface(interface: str) -> str:
     """Return a human-facing transport class for common OS interface names."""
     name = interface.strip().lower()
+    if "tailscale" in name:
+        return "tailscale"
     if (
         any(marker in name for marker in _USB_MARKERS)
         or name.startswith("enx")
@@ -50,6 +53,18 @@ def classify_network_interface(interface: str) -> str:
     ):
         return "ethernet"
     return "network"
+
+
+def _is_tailscale_route(interface: str, address: str) -> bool:
+    """Identify Tailscale on named adapters and macOS-style utun adapters."""
+    if "tailscale" in interface.strip().lower():
+        return True
+    if classify_network_interface(interface) != "vpn":
+        return False
+    try:
+        return ipaddress.IPv4Address(address) in _TAILSCALE_IPV4_NETWORK
+    except ipaddress.AddressValueError:
+        return False
 
 
 def _prefix_length(address: str, netmask: str | None) -> int | None:
@@ -157,7 +172,11 @@ def discover_ipv4_addresses() -> list[NetworkAddress]:
                 NetworkAddress(
                     interface=interface,
                     address=address,
-                    kind=classify_network_interface(interface),
+                    kind=(
+                        "tailscale"
+                        if _is_tailscale_route(interface, address)
+                        else classify_network_interface(interface)
+                    ),
                     prefix_length=prefix_length,
                     network=_network(address, prefix_length),
                 )
@@ -167,25 +186,34 @@ def discover_ipv4_addresses() -> list[NetworkAddress]:
         "usb": 0,
         "wifi": 1,
         "ethernet": 2,
-        "vpn": 3,
+        "tailscale": 3,
         "network": 4,
-        "virtual": 5,
+        "vpn": 5,
+        "virtual": 6,
     }
     results.sort(key=lambda item: (priority.get(item.kind, 9), item.interface, item.address))
     return results
 
 
+def pairing_ipv4_addresses(
+    addresses: list[NetworkAddress] | None = None,
+) -> list[NetworkAddress]:
+    """Return active LAN and Tailscale routes that can accept mobile pairing."""
+    discovered = list(addresses if addresses is not None else discover_ipv4_addresses())
+    return [
+        item
+        for item in discovered
+        if item.kind in {"usb", "wifi", "ethernet", "tailscale", "network"}
+    ]
+
+
 def choose_advertise_host(preferred: str | None = None) -> str:
     if preferred:
         return preferred
-    addresses = discover_ipv4_addresses()
+    addresses = pairing_ipv4_addresses()
     if addresses:
-        stable_routes = [
-            item
-            for item in addresses
-            if not item.conflicting_interfaces or item.route_preferred
-        ]
-        return (stable_routes or addresses)[0].address
+        route = next((item for item in addresses if item.route_preferred), addresses[0])
+        return route.address
     # Fallback: UDP connect does not transmit packets, but asks the kernel for a route.
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:

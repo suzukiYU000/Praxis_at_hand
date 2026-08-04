@@ -169,6 +169,19 @@ def test_store_persists_device_settings(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))["devices"][0]["id"] == "device_saved"
 
 
+def test_store_persists_the_preferred_connection_host(tmp_path: Path) -> None:
+    store = ConfigStore(tmp_path)
+    store.mutate(
+        lambda config: setattr(
+            config.server,
+            "preferred_advertise_host",
+            "192.168.3.180",
+        )
+    )
+
+    assert ConfigStore(tmp_path).config.server.preferred_advertise_host == "192.168.3.180"
+
+
 def test_store_migrates_legacy_product_directory_and_branding(
     tmp_path: Path, monkeypatch
 ) -> None:

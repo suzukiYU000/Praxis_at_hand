@@ -29,6 +29,7 @@ def test_linux_setup_creates_executable_desktop_entry(tmp_path: Path) -> None:
     assert f'Exec="{project / "scripts" / "run.sh"}"' in content
     assert f"Path={project}" in content
     assert f"Icon={project / 'src' / 'praxis' / 'static' / 'icon-512.png'}" in content
+    assert "Terminal=false" in content
     assert target.stat().st_mode & 0o111
 
 
@@ -44,6 +45,9 @@ def test_windows_shortcut_command_uses_run_ps1(tmp_path: Path) -> None:
     assert str(target) in command
     assert str(project / "assets" / "brand" / "praxis-icon.ico") in command
     assert "WorkingDirectory" in command
+    assert "-WindowStyle" in command
+    assert "Hidden" in command
+    assert "-NoExit" not in command
 
 
 def test_icon_launchers_run_the_prepared_praxis_environment_directly() -> None:

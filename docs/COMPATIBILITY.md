@@ -297,7 +297,8 @@ Praxisは稼働中でIPv4アドレスがあるインタフェースを列挙し�
 - USB: `usb`, `rndis`, `iphone`, `android`, `ipheth`, `enx` 等
 - Wi-Fi: `Wi-Fi`, `wifi`, `wireless`, `wlan`, `wlp`, `wlx`, `en0` 等
 - Ethernet: `Ethernet`, `eth`, `enp`, `eno`, `ens` 等
-- VPN: `tailscale`, `wireguard`, `wg`, `vpn`, `utun`, `tun`, `tap`, `ppp` 等
+- Tailscale: 名前に `tailscale` を含むインターフェース、または100.64.0.0/10内のTailscale用 `utun`
+- 一般VPN: `wireguard`, `wg`, `vpn`, `utun`, `tun`, `tap`, `ppp` 等（QR候補には使用しない）
 - 仮想ネットワーク: `docker`, `veth`, `virbr`, `vmnet`, `vboxnet`, `br-` 等
 
 OSによって名前が異なるため、分類が `network` でも接続自体は可能である。管理画面の候補一覧はPC側アドレスの存在を示すものであり、スマートフォンからの到達性を保証しない。WebSocket接続後は、候補とは別に実際の接続元IPとPC側経路を表示する。

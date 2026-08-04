@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 def test_pair_resume_and_bootstrap(client: TestClient, app) -> None:
     paired = pair_device(client, app, name="My iPhone")
     assert paired["device_secret"]
+    assert paired["bootstrap"]["device"]["name"] == "My iPhone"
 
     headers = {"Authorization": f"Bearer {paired['session_token']}"}
     bootstrap = client.get("/api/mobile/bootstrap", headers=headers)
@@ -30,6 +31,7 @@ def test_pair_resume_and_bootstrap(client: TestClient, app) -> None:
     assert resumed.status_code == 200
     assert resumed.json()["session_token"] != paired["session_token"]
     assert resumed.json()["device_secret"] is None
+    assert resumed.json()["bootstrap"]["device"]["name"] == "My iPhone"
 
 
 def test_pairing_token_cannot_be_reused(client: TestClient, app) -> None:

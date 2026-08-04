@@ -1,4 +1,4 @@
-const CACHE = "praxis-shell-v14";
+const CACHE = "praxis-shell-v17";
 const ASSETS = [
   "/static/base.css", "/static/mobile.css", "/static/mobile.js", "/static/haptics.js",
   "/static/icon-192.png", "/static/icon-512.png", "/static/favicon.ico",

@@ -23,7 +23,7 @@ from .app import (
     build_identifier,
     create_app,
 )
-from .network import choose_advertise_host, discover_ipv4_addresses
+from .network import discover_ipv4_addresses
 from .security import is_process_elevated
 
 RESTART_ENVIRONMENT_FLAG = "PRAXIS_RESTARTED"
@@ -140,11 +140,10 @@ def main(argv: list[str] | None = None) -> None:
             "Praxisを起動できません。"
         )
 
-    advertise_host = choose_advertise_host(args.advertise_host)
     controller = ServerController()
     app = create_app(
         data_dir=args.data_dir,
-        advertise_host=advertise_host,
+        advertise_host=args.advertise_host,
         bind_host=args.host,
         port=args.port,
         scheme=scheme,
@@ -155,7 +154,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     runtime = app.state.runtime
     token = runtime.pair_tokens.issue(PAIRING_QR_TTL_SECONDS)
-    pair_url = f"{scheme}://{advertise_host}:{args.port}/pair/start?t={token.value}"
+    pair_url = f"{runtime.pairing_base_url}/pair?t={token.value}"
 
     print("\nPraxis")
     print(f"  PC編集画面: {admin_url}")

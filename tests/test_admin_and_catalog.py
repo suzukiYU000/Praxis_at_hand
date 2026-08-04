@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 
 import praxis.app as app_module
 from praxis.catalog import ACTION_CATALOG
+from praxis.config_store import ConfigStore
+from praxis.network import NetworkAddress
 from praxis.platform_paths import PathOpenUnavailableError
 
 
@@ -179,14 +181,124 @@ def test_pairing_qr_is_generated(client: TestClient) -> None:
     response = client.post("/api/admin/pairing", json={"advertise_host": "127.0.0.1"})
     assert response.status_code == 200
     payload = response.json()
-    assert payload["url"].startswith("http://127.0.0.1:8765/pair/start?t=")
+    assert payload["url"].startswith("http://127.0.0.1:8765/pair?t=")
     assert payload["qr_data_url"].startswith("data:image/png;base64,")
+    assert client.app.state.runtime.store.config.server.preferred_advertise_host == "127.0.0.1"
 
     repeated = client.post(
         "/api/admin/pairing", json={"advertise_host": "127.0.0.1"}
     ).json()
     assert repeated["url"] == payload["url"]
     assert repeated["expires_at"] == payload["expires_at"]
+
+
+def test_app_reuses_the_last_working_host_after_restart(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    data_dir = tmp_path / "data"
+    store = ConfigStore(data_dir)
+    store.mutate(
+        lambda config: setattr(
+            config.server,
+            "preferred_advertise_host",
+            "192.168.3.180",
+        )
+    )
+    monkeypatch.setattr(
+        app_module,
+        "discover_ipv4_addresses",
+        lambda: [
+            NetworkAddress(interface="wlp3s0", address="192.168.3.180", kind="wifi"),
+            NetworkAddress(interface="enp2s0", address="192.168.2.36", kind="ethernet"),
+        ],
+    )
+
+    restarted = app_module.create_app(
+        data_dir=data_dir,
+        project_dir=tmp_path / "project",
+        advertise_host=None,
+        mock_input=True,
+        testing=True,
+        enable_mdns=False,
+    )
+
+    assert restarted.state.runtime.advertise_host == "192.168.3.180"
+    assert restarted.state.runtime.preferred_advertise_host == "192.168.3.180"
+
+
+def test_active_tailscale_route_is_selectable_for_the_qr(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    routes = [
+        NetworkAddress(interface="wlp3s0", address="192.168.3.180", kind="wifi"),
+        NetworkAddress(
+            interface="tailscale0",
+            address="100.84.152.65",
+            kind="tailscale",
+            prefix_length=32,
+            network="100.84.152.65/32",
+        ),
+        NetworkAddress(interface="docker0", address="172.17.0.1", kind="virtual"),
+    ]
+    monkeypatch.setattr(app_module, "discover_ipv4_addresses", lambda: routes)
+    application = app_module.create_app(
+        data_dir=tmp_path / "data",
+        project_dir=tmp_path / "project",
+        advertise_host="192.168.3.180",
+        mock_input=True,
+        testing=True,
+        enable_mdns=False,
+    )
+
+    with TestClient(application) as tailscale_client:
+        tailscale_client.headers.update(
+            {"X-Praxis-Admin-Token": application.state.runtime.admin_token}
+        )
+        state = tailscale_client.get("/api/admin/state").json()
+        pairing = tailscale_client.post(
+            "/api/admin/pairing",
+            json={"advertise_host": "100.84.152.65"},
+        ).json()
+
+    addresses = {item["address"]: item for item in state["network_addresses"]}
+    assert addresses["100.84.152.65"]["kind"] == "tailscale"
+    assert addresses["100.84.152.65"]["pairing_eligible"] is True
+    assert addresses["172.17.0.1"]["pairing_eligible"] is False
+    assert pairing["url"].startswith("http://100.84.152.65:8765/pair?t=")
+    assert application.state.runtime.preferred_advertise_host == "100.84.152.65"
+
+
+def test_stopped_tailscale_route_falls_back_to_an_active_lan_route(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    routes = [
+        NetworkAddress(interface="wlp3s0", address="192.168.3.180", kind="wifi"),
+        NetworkAddress(interface="tailscale0", address="100.84.152.65", kind="tailscale"),
+    ]
+    monkeypatch.setattr(app_module, "discover_ipv4_addresses", lambda: list(routes))
+    application = app_module.create_app(
+        data_dir=tmp_path / "data",
+        project_dir=tmp_path / "project",
+        advertise_host="100.84.152.65",
+        mock_input=True,
+        testing=True,
+        enable_mdns=False,
+    )
+    application.state.runtime.store.mutate(
+        lambda config: setattr(
+            config.server,
+            "preferred_advertise_host",
+            "100.84.152.65",
+        )
+    )
+
+    routes.pop()
+
+    assert application.state.runtime.preferred_advertise_host == "192.168.3.180"
+    assert application.state.runtime.pairing_base_url == "http://192.168.3.180:8765"
 
 
 def test_pairing_qr_opens_script_free_safari_start_page(client: TestClient, app) -> None:

@@ -55,13 +55,15 @@ def test_mobile_boot_does_not_depend_on_haptics_loading() -> None:
     )
     assert "unavailableHaptics" in mobile
     assert "PraxisHaptics?.haptics" in mobile
-    assert "/static/boot.js?v=9" in template
+    assert "/static/boot.js?v=10" in template
     assert "/static/mobile.css?v=19" in template
-    assert "/static/mobile.js?v=39" in template
+    assert "/static/mobile.js?v=46" in template
     assert "/static/haptics.js?v=15" in template
-    assert 'defer src="/static/mobile.js?v=39"' in template
+    assert 'defer src="/static/mobile.js?v=46"' in template
     assert 'history.replaceState(null, "", "/mobile")' in mobile
     assert "await resume(null)" in mobile
+    assert "new Image" not in (STATIC / "boot.js").read_text(encoding="utf-8")
+    assert "/api/info" not in (STATIC / "boot.js").read_text(encoding="utf-8")
 
 
 def test_haptics_are_decoupled_and_rate_limited() -> None:
@@ -97,6 +99,7 @@ def test_trackpad_can_rotate_and_fill_the_viewport() -> None:
     assert "requestAnimationFrame(() => flushPointerMove())" in mobile
     assert "pendingMoveX += dx" in mobile
     assert "state.ws.bufferedAmount < 512" in mobile
+    assert "RTCPeerConnection" not in mobile
     assert "config.interpolation_ms ?? 8" in mobile
     assert "interpolationSlices" in mobile
     assert "移動の補間時間" in admin
@@ -116,8 +119,8 @@ def test_trackpad_can_rotate_and_fill_the_viewport() -> None:
     assert "ensureLocalScriptAction" in admin
     assert "revertChanges" in admin
     assert 'id="revertButton"' in admin_template
-    assert "/static/admin.css?v=16" in admin_template
-    assert "/static/admin.js?v=18" in admin_template
+    assert "/static/admin.css?v=18" in admin_template
+    assert "/static/admin.js?v=22" in admin_template
     assert 'name="praxis-admin-token"' in admin_template
     assert 'headers.set("X-Praxis-Admin-Token", adminToken)' in admin
     assert 'id="openShareFolderButton"' in admin_template
@@ -127,6 +130,14 @@ def test_trackpad_can_rotate_and_fill_the_viewport() -> None:
     assert ".qr-image[hidden], .qr-placeholder[hidden] { display: none; }" in admin_css
     assert 'id="generateQrButton"' not in admin_template
     assert "function scheduleQrRefresh" in admin
+    assert "server.preferred_advertise_host" in admin
+    assert "advertise_host: advertiseHost" in admin
+    assert 'createElement("button")' in admin
+    assert 'tailscale: "Tailscale"' in admin
+    assert "item.pairing_eligible !== false" in admin
+    assert 'id="addressSelect"' not in admin_template
+    assert 'id="pairingMode"' in admin_template
+    assert "QRに使う接続先" in admin_template
     assert "state.qrExpiresAt - Date.now()" in admin
     assert "直前のQRも更新後10分間有効" in admin
     assert 'id="pairTtlInput"' not in admin_template
@@ -298,7 +309,9 @@ def test_connection_state_is_always_visible_in_the_header() -> None:
 
     assert 'id="connectionStatus"' in template
     assert "function setConnectionStatus(connectionState)" in mobile
-    assert 'reconnecting: "再接続中…"' in mobile
+    assert 'connected: "接続済み"' in mobile
+    assert 'connecting: "接続しています…"' in mobile
+    assert 'reconnecting: "再接続しています…"' in mobile
     assert 'setConnectionStatus("reconnecting")' in mobile
     assert '.connection-status[data-state="connected"]' in mobile_css
     assert ".connection-dot.reconnecting" in mobile_css
@@ -307,11 +320,18 @@ def test_connection_state_is_always_visible_in_the_header() -> None:
 def test_transient_network_failures_time_out_and_retry_with_backoff() -> None:
     mobile = (STATIC / "mobile.js").read_text(encoding="utf-8")
 
-    assert "const API_TIMEOUT_MS = 8000" in mobile
+    assert "const API_TIMEOUT_MS = 5000" in mobile
+    assert "const WS_CONNECT_TIMEOUT_MS = 5000" in mobile
     assert "const HEARTBEAT_TIMEOUT_MS = 26000" in mobile
+    assert "let bootstrapReceived = bootstrapped" in mobile
+    assert "!bootstrapReceived" in mobile
+    assert 'message.type === "bootstrap"' in mobile
+    assert "if (!state.sessionToken) return" in mobile
+    assert "if (payload.bootstrap) applyBootstrap(payload.bootstrap)" in mobile
+    assert '&bootstrapped=${bootstrapped ? "1" : "0"}' in mobile
     assert 'ws.close(4002, "Heartbeat timeout")' in mobile
     assert "function scheduleReconnect(delay = null)" in mobile
-    assert "Math.min(10000" in mobile
+    assert "Math.min(5000" in mobile
     assert "state.reconnectInFlight" in mobile
     assert "この画面のまま自動的に再試行します" in mobile
     assert "if (!state.credentials && hasPairToken) initialize()" in mobile
@@ -342,8 +362,10 @@ def test_admin_exposes_safe_restart_and_shutdown_controls() -> None:
     assert 'id="runtimeBuild"' in template
     assert 'id="restartButton"' in template
     assert 'id="shutdownButton"' in template
+    assert 'id="quickShutdownButton"' in template
     assert 'id="lifecycleOverlay"' in template
     assert 'api("/api/admin/lifecycle"' in admin
+    assert '$("#quickShutdownButton").addEventListener' in admin
     assert "previousInstanceId" in admin
     assert 'location.replace("/admin")' in admin
     assert "restart-required" in admin
@@ -397,4 +419,11 @@ def test_security_headers_are_applied(client) -> None:
     assert response.headers["referrer-policy"] == "no-referrer"
     assert "default-src 'self'" in response.headers["content-security-policy"]
     assert response.headers["cache-control"] == "no-store"
-    assert client.get("/static/mobile.js").headers["cache-control"] == "no-store"
+    unversioned = client.get("/static/mobile.js")
+    assert unversioned.headers["cache-control"] == "public, max-age=0, must-revalidate"
+    versioned = client.get(
+        "/static/mobile.js?v=46",
+        headers={"Accept-Encoding": "gzip"},
+    )
+    assert versioned.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert versioned.headers["content-encoding"] == "gzip"

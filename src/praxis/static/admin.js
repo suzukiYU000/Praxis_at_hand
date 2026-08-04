@@ -10,6 +10,7 @@ const state = {
   qrExpiresAt: 0,
   qrGenerating: false,
   qrRefreshPending: false,
+  pairingAdvertiseHost: null,
   lifecycleRequested: null,
 };
 
@@ -81,6 +82,7 @@ const networkKindLabels = {
   usb: "USB",
   wifi: "Wi‑Fi",
   ethernet: "Ethernet",
+  tailscale: "Tailscale",
   vpn: "VPN",
   virtual: "仮想",
   network: "Network",
@@ -201,6 +203,7 @@ function renderConnection() {
   $("#dataDir").textContent = server.data_dir;
   $("#inputBackend").textContent = server.input_backend;
   $("#mdnsState").textContent = server.mdns?.supported ? `${server.mdns.hostname}（利用可能）` : `${server.mdns?.hostname || "—"}（${server.mdns?.reason || "利用不可"}）`;
+  $("#pairingMode").textContent = "LAN / Tailscale直接接続";
   const active = config.devices.find((item) => item.id === server.active_device_id);
   $("#activeDevice").textContent = active?.name || "なし";
   $("#activeBadge").textContent = active ? "接続中" : "未接続";
@@ -226,21 +229,6 @@ function renderConnection() {
     $("#activeClient").textContent = "未接続";
   }
 
-  const select = $("#addressSelect");
-  const current = select.value;
-  select.replaceChildren();
-  const addresses = state.payload.network_addresses || [];
-  if (!addresses.length) {
-    select.append(new Option(server.base_url.replace(/^https?:\/\//, "").split(":")[0], server.base_url.replace(/^https?:\/\//, "").split(":")[0]));
-  } else {
-    for (const item of addresses) {
-      const kind = networkKindLabels[item.kind] || item.kind;
-      const prefix = item.prefix_length == null ? "" : `/${item.prefix_length}`;
-      select.append(new Option(`${kind} · ${item.interface} · ${item.address}${prefix}`, item.address));
-    }
-  }
-  const preferred = current || server.advertise_host;
-  if ([...select.options].some((item) => item.value === preferred)) select.value = preferred;
   renderNetworkRoutes();
 }
 
@@ -248,7 +236,8 @@ function renderNetworkRoutes() {
   const container = $("#networkRouteList");
   const warning = $("#networkRouteWarning");
   container.replaceChildren();
-  const addresses = state.payload?.network_addresses || [];
+  const addresses = (state.payload?.network_addresses || [])
+    .filter((item) => item.pairing_eligible !== false);
   if (!addresses.length) {
     const empty = document.createElement("p");
     empty.className = "network-route-empty";
@@ -257,13 +246,19 @@ function renderNetworkRoutes() {
     warning.hidden = true;
     return;
   }
+  if (state.pairingAdvertiseHost && !addresses.some((item) => item.address === state.pairingAdvertiseHost)) {
+    state.pairingAdvertiseHost = null;
+  }
+  const selectedAddress = state.pairingAdvertiseHost
+    || state.payload.server.preferred_advertise_host
+    || addresses[0].address;
   for (const item of addresses) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "network-route";
-    button.classList.toggle("selected", item.address === $("#addressSelect").value);
-    button.classList.toggle("route-conflict", (item.conflicting_interfaces || []).length > 1);
-    button.classList.toggle("route-preferred", Boolean(item.route_preferred));
+    const route = document.createElement("button");
+    route.type = "button";
+    route.className = "network-route";
+    route.classList.toggle("selected", item.address === selectedAddress);
+    route.classList.toggle("route-conflict", (item.conflicting_interfaces || []).length > 1);
+    route.classList.toggle("route-preferred", Boolean(item.route_preferred));
     const kind = document.createElement("span");
     kind.className = "network-route-kind";
     kind.textContent = networkKindLabels[item.kind] || item.kind;
@@ -273,20 +268,26 @@ function renderNetworkRoutes() {
     address.textContent = item.prefix_length == null ? item.address : `${item.address}/${item.prefix_length}`;
     const name = document.createElement("small");
     const metric = item.route_metric == null ? "" : ` · metric ${item.route_metric}`;
-    const preferred = item.conflicting_interfaces?.length > 1 && item.route_preferred ? " · OS優先" : "";
-    name.textContent = `${item.interface}${metric}${preferred}`;
+    const selected = item.address === selectedAddress ? " · 選択中" : "";
+    name.textContent = `${item.interface}${metric}${selected}`;
     detail.append(address, name);
-    button.append(kind, detail);
-    button.addEventListener("click", () => {
-      $("#addressSelect").value = item.address;
+    route.append(kind, detail);
+    route.addEventListener("click", () => {
+      if (state.pairingAdvertiseHost === item.address) return;
+      state.pairingAdvertiseHost = item.address;
       renderNetworkRoutes();
-      generateQr({ quiet: true });
+      generateQr();
     });
-    container.append(button);
+    container.append(route);
   }
-  const selected = addresses.find((item) => item.address === $("#addressSelect").value);
+  const selected = addresses.find((item) => item.address === selectedAddress);
+  const selectedKind = networkKindLabels[selected?.kind] || selected?.kind || "ネットワーク";
+  $("#pairingMode").textContent = `${selectedKind}直接接続 · ${selected?.interface || "自動選択"}`;
   const conflicts = selected?.conflicting_interfaces || [];
-  if (conflicts.length > 1) {
+  if (selected?.kind === "tailscale") {
+    warning.hidden = false;
+    warning.textContent = "スマートフォンでもTailscaleを接続し、PCと同じtailnetに参加してからQRを読み取ってください。";
+  } else if (conflicts.length > 1) {
     warning.hidden = false;
     if (selected.route_preferred) {
       warning.textContent = `同じネットワークに ${conflicts.join(" / ")} があります。この経路は現在のOS優先経路ですが、安定性のため不要な側を切断してください。`;
@@ -331,7 +332,12 @@ async function generateQr({ quiet = false } = {}) {
   state.qrGenerating = true;
   if ($("#qrImage").hidden) $("#qrPlaceholder").textContent = "QRコードを準備しています…";
   try {
-    const payload = await api("/api/admin/pairing", { method: "POST", body: JSON.stringify({ advertise_host: $("#addressSelect").value || null }) });
+    const advertiseHost = state.pairingAdvertiseHost
+      || state.payload.server.preferred_advertise_host;
+    const payload = await api("/api/admin/pairing", {
+      method: "POST",
+      body: JSON.stringify({ advertise_host: advertiseHost }),
+    });
     $("#qrImage").src = payload.qr_data_url;
     $("#qrImage").hidden = false;
     $("#qrPlaceholder").hidden = true;
@@ -614,6 +620,7 @@ function renderSettings() {
   const lifecycleBusy = Boolean(state.lifecycleRequested || state.payload.server.lifecycle_action);
   $("#restartButton").disabled = !lifecycleAvailable || lifecycleBusy;
   $("#shutdownButton").disabled = !lifecycleAvailable || lifecycleBusy;
+  $("#quickShutdownButton").disabled = !lifecycleAvailable || lifecycleBusy;
   $("#lifecycleAvailability").textContent = lifecycleAvailable
     ? "再起動すると、現在の起動引数を保ったままディスク上の最新コードを読み込み直します。"
     : "この起動方法では画面から終了・再起動できません。起動した端末で Ctrl+C を押してください。";
@@ -1044,6 +1051,7 @@ async function requestLifecycle(action) {
   const previousInstanceId = state.payload.server.instance_id;
   $("#restartButton").disabled = true;
   $("#shutdownButton").disabled = true;
+  $("#quickShutdownButton").disabled = true;
   try {
     await api("/api/admin/lifecycle", {
       method: "POST",
@@ -1074,6 +1082,7 @@ $("#saveButton").addEventListener("click", save);
 $("#revertButton").addEventListener("click", revertChanges);
 $("#restartButton").addEventListener("click", () => requestLifecycle("restart"));
 $("#shutdownButton").addEventListener("click", () => requestLifecycle("shutdown"));
+$("#quickShutdownButton").addEventListener("click", () => requestLifecycle("shutdown"));
 $("#lifecycleReloadButton").addEventListener("click", () => location.reload());
 $("#openShareFolderButton").addEventListener("click", async (event) => {
   const button = event.currentTarget;
@@ -1163,10 +1172,6 @@ for (const [selector, key, parser] of [
   $(selector).addEventListener("input", (event) => { state.payload.config.server[key] = parser(event.target.value); markDirty(); });
 }
 $("#hideUnsupportedInput").addEventListener("change", (event) => { state.payload.config.server.hide_unsupported_mobile_components = event.target.checked; markDirty(); });
-$("#addressSelect").addEventListener("change", () => {
-  renderNetworkRoutes();
-  generateQr({ quiet: true });
-});
 $("#refreshNetworksButton").addEventListener("click", async (event) => {
   event.currentTarget.disabled = true;
   await load();

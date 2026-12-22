@@ -1,16 +1,56 @@
 # Praxis PC
 
-**プレビュー版**　[AIに渡すセットアップ用プロンプト](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/AI_SETUP.md)　·　[対応OSと安定性](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_SUPPORT.md)　·　[変更禁止事項](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/AGENTS.md)
+スマホをPCのトラックパッドやキーボードとして使えるPWAです。利用する人が自分のPCで起動し、スマホのホーム画面に追加します。APKやUSB接続は不要です。
 
-動作確認済みのPC環境はUbuntu 24.04のX11です。Windows、iPhoneのSafari、AndroidのChromeも対象です。配布版の実機確認範囲は上の「対応OSと安定性」で確認してください。
+**プレビュー版**　Ubuntu 24.04（X11）で操作を確認しています。Windows、iPhoneのSafari、AndroidのChromeは[対応OSと検証範囲](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_SUPPORT.md)をご確認ください。画面配信とファイル転送は無効です。
 
-スマホをPCのトラックパッドやキーボードとして使うPWAです。長い文章は **Select** で範囲を選び、**Copy** でPCのクリップボードにコピーできます。画面配信とファイル転送は無効です。
+**配布用GitHub URL**
 
-利用する人が自分のPCでPraxisを起動します。スマホはそのPCのHTTPSアドレスを開きます。GitHubはソースの配布に使います。共通サーバー、独自ドメイン、APK、USB接続は不要です。
+<https://github.com/suzukiYU000/Praxis_at_hand/tree/codex/praxis-pwa>
 
-## 1　PCで起動
+Praxis PCを紹介するときは、このURLをそのまま送ってください。PWA版の起動ファイルと手順は `codex/praxis-pwa` ブランチにあります。
 
-WindowsまたはUbuntuのデスクトップで、GitとPython 3.10以上（venvを含む）またはuvを用意します。UbuntuではX11セッションを使ってください。最初の起動にはインターネット接続が必要です。PCとスマホを同じ信頼できるLANか自分のテザリングにつなぎます。PCは有線でも構いません。
+## AIエージェント用セットアッププロンプト
+
+操作したいPCでターミナルを使えるAIエージェントに、下の枠を丸ごとコピーして渡してください。URLやフォルダ名を書き換える必要はありません。事前のダウンロードも不要です。
+
+```text
+スマホからこのPCを操作できるように、Praxis PCのPWA版をセットアップしてください。
+今回は環境構築と確認までです。サーバーの起動、証明書の登録、スマホの接続は私が行います。
+
+配布元 https://github.com/suzukiYU000/Praxis_at_hand/tree/codex/praxis-pwa
+
+1. 一般ユーザー権限でOSを確認してください。Gitと、Python 3.10以上またはuvが必要です。
+   不足があれば、システムを変更せずに必要なものを教えてください。
+2. 新しい作業場所で次のコマンドを実行してください。既存のフォルダは上書きしないでください。
+   git clone --single-branch --branch codex/praxis-pwa https://github.com/suzukiYU000/Praxis_at_hand.git Praxis-PWA
+   cd Praxis-PWA
+3. 取得元とブランチを確認し、AGENTS.md、docs/AI_SETUP.md、docs/PWA_SUPPORT.mdを読んでください。
+   git rev-parse HEAD と git status --porcelain=v1 --untracked-files=all で初期状態を確認し、
+   差分があれば何も直さずに停止してください。
+4. Windowsは py -3 -B、Ubuntuは python3 -B を使い、次の順でスクリプトを実行してください。
+   uvのみの場合は docs/AI_SETUP.md の実行方法に従ってください。
+   start_pwa.py --verify-only
+   start_pwa.py --check
+   start_pwa.py --verify-only
+   どの手順でも、コマンドが失敗したらその時点で停止して原因を報告してください。
+5. 導入後に手順3のGit確認を繰り返し、HEADが同じで差分がないことを確認してください。
+   OS、準備結果、警告、Gitの差分の有無、次に私が使う起動コマンドを日本語で教えてください。
+   スマホの接続と実際のPC操作は未確認と明記してください。
+
+作成してよいのは新規クローンと正規スクリプトの専用環境、キャッシュ、一時ファイルだけです。
+ソース、依存関係の定義、検証値、Git設定、既存環境、端末登録、OS設定を変更しないでください。
+管理者権限の使用、ポート開放、PCの入力操作、コミット、プッシュは禁止です。
+秘密鍵や認証情報を読み取らず、QR画像、登録コード、端末のIPをチャットに載せないでください。
+```
+
+**AIの準備が終わったら**　下の「PCで起動」へ進んでください。もう一度クローンする必要はありません。スマホでの証明書の確認と8桁のコード入力はご本人が行います。
+
+[AI向けの詳細手順](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/AI_SETUP.md) · [対応OSと安定性](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_SUPPORT.md) · [変更禁止事項](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/AGENTS.md)
+
+## 自分で環境を準備する場合
+
+WindowsまたはUbuntuのデスクトップで、Python 3.10以上（venvを含む）かuvを用意します。クローンする場合はGitも必要です。UbuntuではX11セッションを使ってください。最初の起動にはインターネット接続が必要です。
 
 GitHubのPWA専用ブランチを新しいフォルダに取得します。通常の `main` は別の構成です。[ZIPでダウンロード](https://github.com/suzukiYU000/Praxis_at_hand/archive/refs/heads/codex/praxis-pwa.zip) した場合は展開し、中の `start_pwa.py` があるフォルダを開いてください。
 
@@ -19,9 +59,11 @@ git clone --single-branch --branch codex/praxis-pwa https://github.com/suzukiYU0
 cd Praxis-PWA
 ```
 
-**AIに任せる場合** は `docs/AI_SETUP.md` のプロンプトだけを渡してください。エージェントによる準備は `--check` までです。サーバーの起動と端末の許可は自分で行います。
+Windowsで `py -3 start_pwa.py --check`、Ubuntuで `python3 start_pwa.py --check` を実行できます。配布ファイルの照合と依存関係の準備を行い、デスクトップとLANの状態を表示します。証明書の作成や接続の受け付けは、次の通常起動からです。
 
-**自分で準備する場合** はWindowsで `py -3 start_pwa.py --check`、Ubuntuで `python3 start_pwa.py --check` を実行できます。配布ファイルの照合と依存関係の準備を行い、デスクトップとLANの状態を表示します。証明書の作成や接続の受け付けは、次の通常起動からです。
+## 1　PCで起動
+
+PCとスマホを同じ信頼できるLANか自分のテザリングにつなぎます。PCは有線でも構いません。AIに準備を任せた場合も、ここからはご本人が `Praxis-PWA` フォルダで操作してください。
 
 | PC | 起動方法 |
 | --- | --- |
@@ -45,7 +87,7 @@ cd Praxis-PWA
 1. PCの **Open Praxis** のQRを標準カメラで読み取ります。読み取れない場合は、その下の `https://…/static/add.html` を直接入力します。証明書の警告が出たら先に進まないでください。
 2. [iPhoneのSafari](https://support.apple.com/ja-jp/guide/iphone/iphea86e5236/ios) は「共有 → ホーム画面に追加」、[AndroidのChrome](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid&hl=ja) は「メニュー → ホーム画面に追加」を選びます。
 3. ブラウザのタブを閉じ、ホーム画面の **Praxis PC** を開きます。PCで **Show code** を押して、スマホに8桁を入力します。インストール用QRに操作権限は含まれません。コードは3分で期限切れになり、1回の成功または5回の失敗で無効になります。
-4. 最初にカーソルが動くかを確認してください。ペアリングしたスマホにはマウス・キーボード操作、ショートカット実行、クリップボードの読み書きが許可されます。自分の端末だけを登録してください。
+4. 最初にカーソルが動くかを確認してください。長い文章は **Select** で範囲を選び、**Copy** でPCのクリップボードにコピーできます。ペアリングしたスマホにはマウス・キーボード操作、ショートカット実行、クリップボードの読み書きが許可されます。自分の端末だけを登録してください。
 
 ## 次回の起動と停止
 

@@ -1,0 +1,63 @@
+# Praxis PC
+
+**プレビュー版**　[AIに渡すセットアップ用プロンプト](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/AI_SETUP.md)　·　[対応OSと安定性](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_SUPPORT.md)　·　[変更禁止事項](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/AGENTS.md)
+
+動作確認済みのPC環境はUbuntu 24.04のX11です。Windows、iPhoneのSafari、AndroidのChromeも対象です。配布版の実機確認範囲は上の「対応OSと安定性」で確認してください。
+
+スマホをPCのトラックパッドやキーボードとして使うPWAです。長い文章は **Select** で範囲を選び、**Copy** でPCのクリップボードにコピーできます。画面配信とファイル転送は無効です。
+
+利用する人が自分のPCでPraxisを起動します。スマホはそのPCのHTTPSアドレスを開きます。GitHubはソースの配布に使います。共通サーバー、独自ドメイン、APK、USB接続は不要です。
+
+## 1　PCで起動
+
+WindowsまたはUbuntuのデスクトップで、GitとPython 3.10以上（venvを含む）またはuvを用意します。UbuntuではX11セッションを使ってください。最初の起動にはインターネット接続が必要です。PCとスマホを同じ信頼できるLANか自分のテザリングにつなぎます。PCは有線でも構いません。
+
+GitHubのPWA専用ブランチを新しいフォルダに取得します。通常の `main` は別の構成です。[ZIPでダウンロード](https://github.com/suzukiYU000/Praxis_at_hand/archive/refs/heads/codex/praxis-pwa.zip) した場合は展開し、中の `start_pwa.py` があるフォルダを開いてください。
+
+```sh
+git clone --single-branch --branch codex/praxis-pwa https://github.com/suzukiYU000/Praxis_at_hand.git Praxis-PWA
+cd Praxis-PWA
+```
+
+**AIに任せる場合** は `docs/AI_SETUP.md` のプロンプトだけを渡してください。エージェントによる準備は `--check` までです。サーバーの起動と端末の許可は自分で行います。
+
+**自分で準備する場合** はWindowsで `py -3 start_pwa.py --check`、Ubuntuで `python3 start_pwa.py --check` を実行できます。配布ファイルの照合と依存関係の準備を行い、デスクトップとLANの状態を表示します。証明書の作成や接続の受け付けは、次の通常起動からです。
+
+| PC | 起動方法 |
+| --- | --- |
+| Windows | `Start-Praxis.cmd` をダブルクリック。ターミナルなら `py -3 start_pwa.py` |
+| Ubuntu | `python3 start_pwa.py`。venvの作成に失敗した場合は `sudo apt install python3-venv` を実行して再試行 |
+| uv導入済み | `uv run --no-project --python ">=3.10" python start_pwa.py` でも起動可能 |
+
+起動スクリプトは必要に応じてuvを `.praxis-bootstrap` に導入し、パッケージを `.praxis-pwa-env` に用意します。Pythonにpipが同梱されていない場合は、一時フォルダでSHA-256を照合したpipを使います。管理者権限やPCの自動起動設定は不要です。セットアップ画面が自動で開かなければ、PCで [Phone setup](http://127.0.0.1:8875/setup) を開いてください。
+
+## 2　初回だけ、スマホで証明書を確認
+
+1. PCの **Trust this PC** のQRをスマホの標準カメラで読み、`Praxis-CA.crt` を取得します。両方のQRはPCでクリックすると拡大できます。証明書のリンクは15分間有効です。期限切れなら **New certificate QR** を選びます。
+2. **このダウンロードにはHTTPを使います。** スマホの証明書詳細または信頼できるファイル検証ツールで、取得した証明書のSHA-256がPCに表示された64桁すべてと一致することを確認します。確認できない場合はインストールを中止してください。GitHubや他人から届いた証明書は使わないでください。
+3. 一致したら、自分のPCの証明書だけを登録します。ルート証明書の信頼はPraxis以外の通信にも影響します。このPCの秘密鍵を厳重に保護し、使わなくなったらスマホから該当する証明書だけを削除してください。
+
+- **iPhone** は設定で確認済みのプロファイルをインストールし、「一般 → 情報 → 証明書信頼設定」で該当するPraxis Local CAを有効にします。[Appleの案内](https://support.apple.com/ja-jp/102390)
+- **Android** は設定で「証明書をインストール」を検索し、CA証明書を選んでファイルを指定します。機種や管理ポリシーによっては登録できません。[Androidの証明書管理](https://support.google.com/android/answer/2844832?hl=ja)
+
+## 3　ホーム画面に追加して接続
+
+1. PCの **Open Praxis** のQRを標準カメラで読み取ります。読み取れない場合は、その下の `https://…/static/add.html` を直接入力します。証明書の警告が出たら先に進まないでください。
+2. [iPhoneのSafari](https://support.apple.com/ja-jp/guide/iphone/iphea86e5236/ios) は「共有 → ホーム画面に追加」、[AndroidのChrome](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid&hl=ja) は「メニュー → ホーム画面に追加」を選びます。
+3. ブラウザのタブを閉じ、ホーム画面の **Praxis PC** を開きます。PCで **Show code** を押して、スマホに8桁を入力します。インストール用QRに操作権限は含まれません。コードは3分で期限切れになり、1回の成功または5回の失敗で無効になります。
+4. 最初にカーソルが動くかを確認してください。ペアリングしたスマホにはマウス・キーボード操作、ショートカット実行、クリップボードの読み書きが許可されます。自分の端末だけを登録してください。
+
+## 次回の起動と停止
+
+- 同じPCで再び起動し、スマホでPraxis PCを開きます。端末の登録が残っていれば再接続できます。ブラウザのデータを消した場合は新しいコードを発行します。
+- **Stop Web** で接続を切り、**Start Web** で再開します。PCのセットアップタブを閉じてもサーバーは動きます。完全に終了するには起動したターミナルで Ctrl+C を押します。
+- 紛失・譲渡時は起動中のPCで **Forget phones** を選びます。すべてのスマホの登録が消え、接続が止まります。再開後は新しいコードが必要です。スマホ側の証明書は別途削除します。
+- 証明書と端末情報はユーザーごとのPraxisPWAデータフォルダ（Ubuntuの既定は `~/.local/share/PraxisPWA`、Windowsは `%LOCALAPPDATA%\PraxisPWA\PraxisPWA`）に保存されます。このフォルダや秘密鍵は共有・コミットしないでください。更新する場合は停止し、作業ツリーに変更がなく、取得元とブランチが正しいことを確認してから、本人が `git pull --ff-only` 後に再起動します。ZIP版は新しいフォルダに展開します。
+
+## 接続できない場合
+
+- **Source check failed**　配布ファイルの欠損や変更を検出しました。元のフォルダは保存し、上のコマンドで別の空のフォルダに取得してください。セットアップ中に検証ファイルを作り直さないでください。照合は意図しない変更を検出するためのもので、発行者の電子署名は付いていません。
+- **タイムアウト**　PCで `python3 start_pwa.py --list` を実行し、スマホから届くLANのIPv4を確認します。複数ある場合は停止後に `python3 start_pwa.py --address 192.168.1.20` の例を自分のアドレスに置き換えます。Windowsでは `python3` を `py -3` に読み替えてください。Wi-Fiと有線で同じネットワークを使う場合、自動選択したアドレスがスマホから届かないことがあります。
+- **Cannot reach PC**　PCの起動と、スマホに登録したアドレスが現在の **Open Praxis** の表示と一致するか確認します。IPやポートが変わったら新しいQRから追加し直してください。
+- **ポート使用中**　別のPraxisを停止するか、`python3 start_pwa.py --port 8975 --https-port 8980` で別ポートを指定します。PCの案内ページは `http://127.0.0.1:8975/setup` になります。
+- **公共Wi-Fiやゲスト回線**　端末間の通信が遮断されることがあります。自分のテザリングに切り替えて再起動してください。ファイアウォールを調整する場合は信頼できるLANからのTCP 8875（証明書取得）と8880（HTTPS操作）に限定し、ルーターのポート転送やインターネットへの直接公開は行わないでください。

@@ -1,0 +1,17 @@
+{
+  "name": "Praxis",
+  "short_name": "Praxis",
+  "description": "Control your PC on a trusted local network.",
+  "id": "/mobile",
+  "lang": "en",
+  "start_url": "/mobile",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f5f5f7",
+  "theme_color": "#f5f5f7",
+  "icons": [
+    {"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}

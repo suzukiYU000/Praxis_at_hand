@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Praxis · Phone setup</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/setup/style.css">
+<script defer src="/setup/app.js"></script>
+<header>
+  <img alt="Praxis" src="/setup/logo.png">
+  <span id="host">Local network</span>
+</header>
+<main>
+  <div class="titlebar">
+    <h1>Set up your phone</h1>
+    <nav aria-label="Choose app" id="choice" hidden>
+      <button id="pwaTab" aria-pressed="true">Web app</button>
+      <button id="apkTab" aria-pressed="false">Android APK</button>
+    </nav>
+  </div>
+  <p>Connect your phone and PC to the same trusted network.</p>
+  <div role="alert" id="error" hidden></div>
+  <div class="columns" id="webPanel">
+    <section>
+      <h2><span>1</span> Trust this PC</h2>
+      <p>First use only · Download Praxis-CA.crt</p>
+      <div class="stage">
+        <button id="enlargeCert" type="button" aria-label="Enlarge certificate QR" aria-haspopup="dialog" hidden>
+          <img id="certQR" alt="Download public CA certificate" width="280" height="280" hidden>
+        </button>
+        <strong id="certOff">Preparing certificate…</strong>
+      </div>
+      <p class="status" id="certStatus" role="status"></p>
+      <div class="actions">
+        <button data-action="certificate">New certificate QR</button>
+        <button id="instructions">How to install</button>
+      </div>
+      <p class="note">Verify this SHA-256 fingerprint before trusting the certificate. This changes trust on your phone.</p>
+      <code id="fingerprint"></code>
+    </section>
+    <section>
+      <h2><span>2</span> Open Praxis</h2>
+      <p id="webIntro">Scan after installing the certificate.</p>
+      <div class="stage">
+        <img id="phone" alt="Web app preview" src="/setup/phone.png">
+        <div id="digits" hidden>
+          <p>Enter this code in Praxis</p>
+          <strong id="number"></strong>
+          <p>Keep this code private.</p>
+        </div>
+        <button id="enlarge" type="button" aria-label="Enlarge Web QR" aria-haspopup="dialog" hidden>
+          <img id="webQR" alt="Connect the phone browser to Praxis" width="280" height="280" hidden>
+        </button>
+        <strong id="webState" hidden></strong>
+      </div>
+      <p class="status" id="webStatus" role="status">Ready for HTTPS</p>
+      <div class="actions">
+        <button class="primary" data-action="start" id="start">Start Web</button>
+        <button data-action="pc" id="local">Try on this PC</button>
+        <button class="primary" data-action="pair" id="pair" hidden>New Web QR</button>
+        <button data-action="code" id="code" hidden>Show code</button>
+        <button data-action="stop" id="stop" hidden>Stop Web</button>
+        <button data-action="forget" id="forget" hidden>Forget phones</button>
+      </div>
+      <p class="note" id="webNote">On Android, open in Chrome and choose Add to Home screen → Install.</p>
+    </section>
+  </div>
+  <div id="apkPanel" class="columns" hidden>
+    <section>
+      <h2>Download the app</h2>
+      <p>Android 12+ · Test build · HTTP</p>
+      <div class="stage">
+        <img id="apkQR" alt="Download Praxis Preview APK" width="280" height="280" hidden>
+        <strong id="expired">Preparing download…</strong>
+      </div>
+      <p class="status" id="apkStatus"></p>
+      <div class="actions">
+        <button data-action="renew" id="renew">New QR</button>
+        <button data-action="hide" id="hide">Stop download</button>
+      </div>
+      <details><summary id="file">Praxis-Preview.apk</summary><code id="hash"></code></details>
+    </section>
+    <section>
+      <h2>Pair Android</h2>
+      <p>After installing, open Praxis Preview.</p>
+      <div class="stage"><img alt="Android controls" id="androidPhone" src="/setup/phone.png"></div>
+      <p class="status">Use the scanner inside Praxis.</p>
+      <div class="actions">
+        <a class="primary" href="http://127.0.0.1:8765/admin" target="_blank" rel="noopener noreferrer">Pair Android ↗</a>
+      </div>
+      <p class="note">Select Show QR code on the PC, then Scan QR code in the app.</p>
+    </section>
+  </div>
+</main>
+<dialog id="largeQR" aria-labelledby="largeTitle">
+  <h2 id="largeTitle">Open Praxis</h2>
+  <p id="largeNote">In Praxis, tap Take QR photo and capture the whole square.</p>
+  <img id="fullWebQR" alt="Web pairing QR">
+  <button id="closeQR" type="button">Close</button>
+</dialog>
+<dialog id="guide">
+  <h2>Trust your own PC</h2>
+  <ol>
+    <li>Use your own hotspot or trusted LAN. The first QR downloads the public certificate over HTTP.</li>
+    <li>Compare the file’s SHA-256 with the value on this PC using a trusted file checker. If you cannot verify the file, do not install it.</li>
+    <li><b>Android</b> · In Settings, search for <b>Install a certificate</b>. Choose <b>CA certificate</b>, then select <b>Praxis-CA.crt</b>.</li>
+    <li><b>iPhone</b> · Install the verified profile in Settings. In General → About → Certificate Trust Settings, enable trust only for the verified Praxis Local CA.</li>
+    <li>Open the second QR in Safari or Chrome. Stop if you see a certificate warning.</li>
+    <li>Choose <b>Add to Home Screen</b> from Share or the browser menu. Keep Praxis running on this PC.</li>
+  </ol>
+  <p>To revoke trust, remove only Praxis Local CA from your user credentials.</p>
+  <button class="primary" id="done">Done</button>
+</dialog>
+</html>

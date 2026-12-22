@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f5f5f7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Praxis">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>Praxis</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/favicon.ico?v=2" sizes="any">
+  <link rel="apple-touch-icon" href="/static/icon-192.png?v=2">
+  <script src="/static/appearance.js?v=1"></script>
+  <link rel="stylesheet" href="/static/base.css?v=8">
+  <link rel="stylesheet" href="/static/mobile.css?v=33">
+  <link rel="stylesheet" href="/static/display.css?v=2">
+</head>
+<body class="mobile-body">
+  <div id="app" class="mobile-shell" aria-live="polite" inert>
+    <header class="mobile-header">
+      <div class="brand-block">
+        <picture class="mobile-wordmark">
+          <source media="(prefers-color-scheme: dark)" srcset="/static/praxis-wordmark-white.png?v=1">
+          <img src="/static/praxis-wordmark-black.png?v=1" alt="Praxis">
+        </picture>
+      </div>
+      <h1 class="sr-only" id="workspaceTitle">Loading…</h1>
+      <button id="profileButton" class="pc-menu" type="button" aria-haspopup="dialog" aria-label="PC and settings">
+        <img class="system-symbol" src="/static/icons/monitor.svg" alt="">
+        <span id="connectionDot" class="connection-dot" aria-hidden="true"></span>
+        <span id="serverName">Praxis</span>
+        <span id="connectionStatus" class="sr-only" data-state="connecting" role="status">Connecting…</span>
+        <img class="system-symbol" src="/static/icons/chevron-down.svg" alt="">
+      </button>
+    </header>
+
+    <main id="workspace" class="workspace" tabindex="-1"></main>
+    <nav id="workspaceTabs" class="workspace-tabs" aria-label="Workspace"></nav>
+  </div>
+
+  <section id="connectionScreen" class="connection-screen">
+    <div class="connection-card">
+      <div class="app-mark"><img src="/static/icon-192.png?v=2" alt="Praxis"></div>
+      <div role="status" aria-atomic="true">
+        <h2 id="connectionTitle">Connecting</h2>
+        <p id="connectionMessage">Checking your PC…</p>
+      </div>
+      <button id="retryButton" class="primary-button" type="button" hidden>Reconnect</button>
+      <div id="pairOptions" hidden>
+        <form id="codeForm" hidden novalidate>
+          <label for="pcCode">8-digit code</label>
+          <input id="pcCode" class="field-control" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="9" placeholder="0000 0000" aria-describedby="connectionMessage codeError" required>
+          <p id="codeError" class="pair-url-error" role="alert"></p>
+          <button type="submit" class="primary-button">Connect</button>
+        </form>
+        <button id="takeQR" class="primary-button" type="button" aria-describedby="photoNote">Take QR photo</button>
+        <input id="qrPhoto" type="file" accept="image/*" capture="environment" hidden>
+        <p id="photoNote">The photo stays on your device.</p>
+        <p id="qrPhotoError" class="pair-url-error" role="alert"></p>
+        <details id="manualPairing">
+          <summary>Paste a Web QR link instead</summary>
+          <form id="pairUrlForm" novalidate>
+            <p id="pairUrlHelp">Scan a new Web QR with your phone’s camera. Choose <strong>Copy Link</strong> before opening it.</p>
+            <label for="pairUrl">Full link including <code>/pair?t=…</code></label>
+            <input id="pairUrl" class="field-control" type="url" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Paste the entire link" aria-describedby="pairUrlHelp pairUrlError" required>
+            <p id="pairUrlError" class="pair-url-error" role="alert"></p>
+            <button class="primary-button" type="submit">Connect</button>
+          </form>
+        </details>
+      </div>
+      <button id="forgetButton" class="text-button destructive" type="button" hidden>Forget this PC</button>
+    </div>
+  </section>
+
+  <dialog id="profileDialog" class="sheet-dialog">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-header">
+      <div>
+        <h2>Settings</h2>
+      </div>
+      <button class="icon-button" data-close-dialog type="button" aria-label="Close">×</button>
+    </div>
+    <div id="mouseSpeedSetting" hidden>
+      <div class="speed-heading">
+        <label for="mouseSpeed">Mouse speed</label>
+        <output id="mouseSpeedValue" for="mouseSpeed">1.0×</output>
+        <button id="resetMouseSpeed" type="button" class="text-button" aria-label="Reset mouse speed">Reset</button>
+      </div>
+      <input id="mouseSpeed" type="range" min="0.1" max="4" step="0.1" value="1">
+      <div class="speed-heading">
+        <label for="mouseAcceleration">Acceleration</label>
+        <output id="mouseAccelerationValue" for="mouseAcceleration">0.15</output>
+        <button id="resetMouseAcceleration" type="button" class="text-button" aria-label="Reset acceleration">Reset</button>
+      </div>
+      <input id="mouseAcceleration" type="range" min="0" max="1.5" step="0.05" value="0.15" aria-describedby="accelerationHelp">
+      <span class="sr-only" id="accelerationHelp">Move farther with a fast swipe. Set to zero to turn off.</span>
+      <div class="speed-heading">
+        <label for="scrollSpeed">Scroll speed</label>
+        <output id="scrollSpeedValue" for="scrollSpeed">1.0×</output>
+        <button id="resetScrollSpeed" type="button" class="text-button" aria-label="Reset scroll speed">Reset</button>
+      </div>
+      <input id="scrollSpeed" type="range" min="0.1" max="4" step="0.1" value="1">
+    </div>
+    <label class="appearance-field"><span>Appearance</span>
+          <select class="field-control" data-appearance-picker>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+            <option value="contrast">Contrast</option>
+          </select>
+        </label>
+    <button id="controlsMode" type="button" class="selection-item">All controls</button>
+    <button id="displayButton" class="selection-item" type="button">Screen</button>
+    <button id="appInstallButton" class="selection-item" type="button" aria-haspopup="dialog" hidden>Install</button>
+    <h3>Profile &middot; <span id="profileName"></span></h3>
+    <div id="profileList" class="selection-list"></div>
+  </dialog>
+
+  <dialog id="editPins" class="sheet-dialog">
+    <div class="sheet-header">
+      <h2>Shortcuts <span id="pinCount"></span></h2>
+      <button class="icon-button" data-close-dialog type="button" aria-label="Cancel">×</button>
+    </div>
+    <div id="pinChoices"></div>
+    <button id="savePins" class="primary-button" type="button">Save</button>
+  </dialog>
+
+  <dialog id="questionDialog" class="alert-dialog">
+    <div class="alert-content">
+      <h2>Check your PC settings</h2>
+      <p id="questionMessage"></p>
+      <button class="primary-button" data-close-dialog type="button">Close</button>
+    </div>
+  </dialog>
+
+  <dialog id="appInstallDialog" class="sheet-dialog">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-header"><h2>Install Praxis</h2><button class="icon-button" data-close-dialog type="button" aria-label="Close">×</button></div>
+    <p>Open from the home screen for more space.</p>
+    <ol id="appInstallSteps"></ol>
+    <p class="fine-print">If the app asks to connect, use a new code from your PC.</p>
+    <p id="appConnectionNote" class="fine-print"></p>
+    <p id="appUpdateStatus" role="status"></p>
+    <button id="appNativeInstall" class="primary-button" type="button" hidden>Add to Home Screen</button>
+    <button id="appApplyUpdate" class="primary-button" type="button" hidden>Update and restart</button>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="/static/boot.js?v=13"></script>
+  <script src="/static/haptics.js?v=16"></script>
+  <script defer src="/static/display.js?v=8"></script>
+  <script defer src="/static/mobile.js?v=66"></script>
+  <script defer src="/static/pwa.js?v=7"></script>
+</body>
+</html>

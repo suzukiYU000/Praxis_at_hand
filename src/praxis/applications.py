@@ -51,17 +51,22 @@ def _linux_targets() -> list[_LaunchTarget]:
             desktop_id = path.name
             if desktop_id in seen:
                 continue
+            # A hidden user entry masks the system copy with the same desktop ID.
+            seen.add(desktop_id)
             parser = configparser.ConfigParser(interpolation=None, strict=False)
             try:
                 parser.read(path, encoding="utf-8")
                 entry = parser["Desktop Entry"]
-            except (OSError, UnicodeError, KeyError, configparser.Error):
+                if entry.getboolean("Hidden", fallback=False) or entry.getboolean(
+                    "NoDisplay", fallback=False
+                ):
+                    continue
+            except (OSError, ValueError, KeyError, configparser.Error):
                 continue
             if entry.get("Type", "Application") != "Application":
                 continue
-            if entry.getboolean("Hidden", fallback=False) or entry.getboolean(
-                "NoDisplay", fallback=False
-            ):
+            try_exec = entry.get("TryExec", "").strip()
+            if try_exec and not shutil.which(try_exec):
                 continue
             name = entry.get("Name[ja]", "").strip() or entry.get("Name", "").strip()
             if not name or not entry.get("Exec", "").strip():
@@ -74,7 +79,6 @@ def _linux_targets() -> list[_LaunchTarget]:
                     command=command,
                 )
             )
-            seen.add(desktop_id)
     return targets
 
 
@@ -161,10 +165,10 @@ def discover_applications() -> list[ApplicationCandidate]:
 def launch_application(identifier: str) -> None:
     target = next((item for item in _targets() if item.candidate.id == identifier), None)
     if target is None:
-        raise ValueError("選択したアプリが見つかりません。候補を再読み込みしてください。")
+        raise ValueError("App not found. Reopen the editor to refresh the list.")
     if target.windows_path is not None:
         os.startfile(str(target.windows_path))  # type: ignore[attr-defined]
         return
     if not target.command:
-        raise RuntimeError("アプリの起動方法が見つかりません。")
+        raise RuntimeError("No launcher available for this app.")
     subprocess.Popen(list(target.command), start_new_session=True)

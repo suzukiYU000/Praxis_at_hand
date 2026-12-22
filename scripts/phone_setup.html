@@ -5,6 +5,8 @@
 <title>Praxis · Phone setup</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/setup/style.css">
+<link rel="stylesheet" href="/setup/shortcuts.css">
+<script defer src="/setup/shortcuts.js"></script>
 <script defer src="/setup/app.js"></script>
 <header>
   <img alt="Praxis" src="/setup/logo.png">
@@ -13,6 +15,7 @@
 <main>
   <div class="titlebar">
     <h1>Set up your phone</h1>
+    <button id="editShortcuts" type="button" aria-haspopup="dialog" hidden>Edit shortcuts</button>
     <nav aria-label="Choose app" id="choice" hidden>
       <button id="pwaTab" aria-pressed="true">Web app</button>
       <button id="apkTab" aria-pressed="false">Android APK</button>

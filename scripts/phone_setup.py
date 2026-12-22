@@ -17,12 +17,13 @@ from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppres
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from platformdirs import user_data_dir
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from praxis.app import PAIRING_QR_TTL_SECONDS, _qr_data_url, create_app
+from praxis import __version__
+from praxis.app import PAIRING_QR_TTL_SECONDS, _qr_data_url, create_app, shortcut_request
 from praxis.network import default_ipv4_source, discover_ipv4_addresses
 from praxis.security import PairTokenManager, utc_now
 from praxis.web_assets import STATIC_DIR
@@ -49,6 +50,8 @@ FILES = {
     "/setup": Path(__file__).with_name("phone_setup.html"),
     "/setup/style.css": Path(__file__).with_name("phone_setup.css"),
     "/setup/app.js": Path(__file__).with_name("phone_setup.js"),
+    "/setup/shortcuts.css": STATIC_DIR / "shortcuts.css",
+    "/setup/shortcuts.js": STATIC_DIR / "shortcuts.js",
     "/setup/logo.png": STATIC_DIR / "praxis-wordmark-black.png",
     "/setup/phone.png": ROOT / "docs/ui/2026-12-22/appearance/ui-contrast.png",
     "/setup/medium.ttf": STATIC_DIR / "fonts/PraxisSans-Medium.ttf",
@@ -339,6 +342,7 @@ class PhoneSetup:
         return JSONResponse(
             {
                 "address": str(self.interface.ip),
+                "version": __version__,
                 "pwaOnly": self.pwa_only,
                 "installQR": self.install_qr if self.web else None,
                 "httpsOrigin": f"https://{self.secure}",
@@ -370,6 +374,17 @@ class PhoneSetup:
 
     async def control(self, request):
         path = request.url.path
+        if path == "/setup/shortcuts" and request.method in {"GET", "PUT"}:
+            origin = request.headers.get("origin")
+            if (request.method == "PUT" or origin) and origin != f"http://{self.local}":
+                return Response(status_code=403, headers=HEADERS)
+            if not self.web:
+                return JSONResponse({"detail": "Start Web first."}, 409, headers=HEADERS)
+            try:
+                result = await shortcut_request(self.web.state.runtime, request)
+            except HTTPException as error:
+                return JSONResponse({"detail": error.detail}, error.status_code, headers=HEADERS)
+            return JSONResponse(result, headers=HEADERS)
         if request.method == "GET":
             if path in FILES:
                 return FileResponse(FILES[path], headers=HEADERS)

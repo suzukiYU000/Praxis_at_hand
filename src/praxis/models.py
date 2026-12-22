@@ -238,11 +238,24 @@ class Profile(BaseModel):
         return value
 
 
+class ShortcutPin(BaseModel, extra="forbid", strict=True):
+    id: str = Field(min_length=1, max_length=120)
+    label: str = Field(default="", max_length=80)
+
+    @field_validator("label")
+    @classmethod
+    def clean_label(cls, value: str) -> str:
+        if not value.isprintable() and value:
+            raise ValueError("Invalid shortcut label.")
+        return value.strip()
+
+
 class AppConfig(BaseModel):
     schema_version: int = 6
     server: ServerSettings = Field(default_factory=ServerSettings)
     devices: list[Device] = Field(default_factory=list)
     action_presets: list[ActionPreset] = Field(default_factory=list)
+    desktop_shortcuts: list[ShortcutPin] = Field(default_factory=list, max_length=6)
     profiles: list[Profile] = Field(default_factory=list)
     workspace_layouts: dict[str, WorkspaceLayout] = Field(default_factory=dict)
 

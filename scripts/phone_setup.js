@@ -17,7 +17,8 @@ function showQR(id, src) {
 const duration = seconds => seconds >= 60 ? Math.ceil(seconds / 60) + " min" : seconds + " s";
 function render(s) {
   codeOnly = s.pwaOnly;
-  byId("host").textContent = "Local network  ·  " + s.address;
+  byId("host").textContent = "v" + s.version + "  ·  " + s.address;
+  byId("editShortcuts").hidden = !s.web || !byId("apkPanel").hidden;
   byId("choice").hidden = !s.hasAPK;
   byId("fingerprint").textContent = s.fingerprint || "";
   showQR("certQR", s.certQR);
@@ -81,7 +82,9 @@ function chooseApp(apk) {
   byId("apkTab").setAttribute("aria-pressed", String(apk));
   byId("webPanel").hidden = apk;
   byId("apkPanel").hidden = !apk;
+  byId("editShortcuts").hidden = apk || byId("stop").hidden;
 }
+byId("editShortcuts").onclick = () => PraxisShortcuts.open("/setup/shortcuts");
 byId("pwaTab").onclick = () => chooseApp(false);
 function enlargeQR(id) {
   const certificate = id === "certQR";
@@ -108,7 +111,7 @@ async function update(action) {
   if (busy) return;
   if (action === "forget" && !confirm("Disconnect and forget all phones? Each phone will need a new code.")) return;
   busy = true;
-  if (action) document.querySelectorAll("button").forEach(b => b.disabled = true);
+  if (action) document.querySelectorAll("main button").forEach(b => b.disabled = true);
   try {
     const res = await fetch("/setup/" + (action || "state"), {method: action ? "POST" : "GET",cache:"no-store"});
     if (!res.ok) throw Error();
@@ -129,7 +132,7 @@ async function update(action) {
     byId("error").textContent = "Setup is unavailable. Check the PC connection, then reopen Phone setup.";
     byId("error").hidden = false;
   } finally {
-    if (action) document.querySelectorAll("button").forEach(b => b.disabled = false);
+    if (action) document.querySelectorAll("main button").forEach(b => b.disabled = false);
     busy = false;
   }
 }

@@ -424,6 +424,7 @@ function renderProfileButton() {
   const profile = currentProfile();
   renderMotionSettings(profile);
   $("#profileName").textContent = profile?.name || "No profile";
+  $("#pcVersion").textContent = state.bootstrap.server.version ? "Praxis PC v" + state.bootstrap.server.version : "";
   const mode = $("#controlsMode");
   mode.hidden = publicSite || !hasDesktopPad();
   mode.textContent = showAllControls ? "Shortcuts" : "All controls";
@@ -482,6 +483,8 @@ function renderShortcuts() {
     const saved = JSON.parse(localStorage.getItem(key));
     if (Array.isArray(saved)) selected = choices.filter((item) => saved.includes(item.id));
   } catch { /* Storage may be unavailable in private browsing. */ }
+  const shared = !publicSite && Array.isArray(state.bootstrap.shortcuts);
+  const pins = shared ? state.bootstrap.shortcuts : [];
   const visible = (selected.length ? selected : choices).slice(0, 6);
   workspaceEl.classList.add("shortcut-view");
   $("#workspaceTitle").textContent = "Shortcuts";
@@ -489,11 +492,50 @@ function renderShortcuts() {
   panel.className = "shortcut-sheet";
   panel.innerHTML = '<header><h2>Shortcuts</h2><button class="text-button" type="button">Edit</button></header><div class="shortcut-grid"></div>';
   const grid = panel.querySelector(".shortcut-grid");
-  for (const item of visible) grid.append(renderButton(item, presets.get(item.config.action_preset_id)));
-  if (!choices.length) grid.innerHTML = "<p>No shortcuts available. Check permissions on the PC.</p>";
+  if (pins.length) {
+    for (const pin of pins) {
+      const component = choices.find(item => item.id === pin.id);
+      if (component) {
+        grid.append(renderButton({ ...component, label: pin.label || component.label },
+          presets.get(component.config.action_preset_id)));
+      } else if (pin.id.startsWith("app:") && !pin.missing) {
+        const tile = renderButton({ label: pin.label, icon: "app", config: {} }, {
+          id: pin.id, name: pin.label, action_type: "app.launch", required_permission: "action.execute",
+          enabled: true, support: { supported: true },
+        });
+        if (pin.icon_png) {
+          const image = document.createElement("img");
+          image.alt = "";
+          image.src = "data:image/png;base64," + pin.icon_png;
+          tile.querySelector(".tile-icon").replaceChildren(image);
+        }
+        grid.append(tile);
+      } else {
+        const missing = document.createElement("button");
+        missing.className = "action-tile";
+        missing.disabled = true;
+        missing.textContent = "Unavailable";
+        grid.append(missing);
+      }
+    }
+  } else {
+    for (const item of visible) grid.append(renderButton(item, presets.get(item.config.action_preset_id)));
+    if (!choices.length) grid.innerHTML = shared ? "<p>Choose Edit to add a PC app.</p>" : "<p>No shortcuts available. Check permissions on the PC.</p>";
+  }
   const edit = panel.querySelector("button");
-  edit.disabled = !choices.length;
-  edit.addEventListener("click", () => editShortcuts(key, choices, visible, state.bootstrap.revision));
+  edit.disabled = !shared && !choices.length;
+  edit.addEventListener("click", () => {
+    if (!shared) return editShortcuts(key, choices, visible, state.bootstrap.revision);
+    const device = state.bootstrap.device.id;
+    PraxisShortcuts.open("/api/mobile/shortcuts", {
+      api, initial: selected.map(c => c.id),
+      saved: payload => {
+        if (state.bootstrap.device.id !== device) return;
+        applyBootstrap(payload);
+        toast("Shortcuts saved on PC.");
+      },
+    });
+  });
   workspaceEl.append(renderTouchpad(pad), panel);
 }
 
@@ -2586,6 +2628,7 @@ const controlIcons = new Map([
   ["speaker.wave.2", "volume-2"],
   ["keyboard", "keyboard"],
   ["terminal", "terminal"],
+  ["app", "grid-2x2"],
 ]);
 
 function iconMarkup(name = "") {

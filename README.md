@@ -2,7 +2,7 @@
 
 スマホをPCのトラックパッドやキーボードとして使えるPWAです。利用する人が自分のPCで起動し、スマホのホーム画面に追加します。APKやUSB接続は不要です。
 
-**プレビュー版**　Ubuntu 24.04（X11）で操作を確認しています。Windows、iPhoneのSafari、AndroidのChromeは[対応OSと検証範囲](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_SUPPORT.md)をご確認ください。画面配信とファイル転送は無効です。
+**プレビュー版 v0.2.0**　[変更履歴](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_CHANGELOG.md)　Ubuntu 24.04（X11）で操作を確認しています。Windows、iPhoneのSafari、AndroidのChromeは[対応OSと検証範囲](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_SUPPORT.md)をご確認ください。画面配信とファイル転送は無効です。
 
 **配布用GitHub URL**
 
@@ -88,6 +88,17 @@ PCとスマホを同じ信頼できるLANか自分のテザリングにつなぎ
 2. [iPhoneのSafari](https://support.apple.com/ja-jp/guide/iphone/iphea86e5236/ios) は「共有 → ホーム画面に追加」、[AndroidのChrome](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid&hl=ja) は「メニュー → ホーム画面に追加」を選びます。
 3. ブラウザのタブを閉じ、ホーム画面の **Praxis PC** を開きます。PCで **Show code** を押して、スマホに8桁を入力します。インストール用QRに操作権限は含まれません。コードは3分で期限切れになり、1回の成功または5回の失敗で無効になります。
 4. 最初にカーソルが動くかを確認してください。長い文章は **Select** で範囲を選び、**Copy** でPCのクリップボードにコピーできます。ペアリングしたスマホにはマウス・キーボード操作、ショートカット実行、クリップボードの読み書きが許可されます。自分の端末だけを登録してください。
+
+## ショートカットを編集する
+
+**スマホ**では **Shortcuts → Edit**、**PC**ではセットアップ画面上部の **Edit shortcuts** を開きます。以前のスマホの選択を引き継ぐには、最初にそのスマホで **Save** を押してください。
+
+1. 変更したいボタンを選びます。空きがあれば **＋ Add** で追加できます。6個ある場合は変えたいボタンをそのまま選んでください。
+2. **Apps** からPCのアプリを検索して選びます。音量やウィンドウ操作などは **Controls** で選びます。
+3. 名前欄で表示名を変更し、**← / →** で並べ替えます。**Remove** でボタンだけを外せます。
+4. **Save** でこのPCに保存します。同じPCに接続したスマホで設定を共有します。スマホでボタンをタップすると、PCでアプリが開きます。
+
+編集画面を開くたびに、Windowsのスタートメニューのショートカット（.lnk）とUbuntuのアプリメニュー（.desktop）を各OSで検索します。メニューに登録されていないアプリは候補に出ません。新しくインストールした場合は編集画面を開き直してください。候補の一覧はPCと接続中の操作権限を持つ端末で確認できます。
 
 ## 次回の起動と停止
 

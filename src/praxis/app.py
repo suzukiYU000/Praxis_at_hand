@@ -40,7 +40,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import __version__
+from . import __version__, shortcuts
 from .actions import ActionRunner
 from .application_icons import application_icon
 from .applications import discover_applications
@@ -246,6 +246,7 @@ class Runtime:
     mdns_advertiser: MdnsAdvertiser | None = None
     mdns_status: MdnsStatus | None = None
     applications: list[dict[str, str]] = field(default_factory=list)
+    shortcut_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     version: str = __version__
     build_id: str = "unknown"
     instance_id: str = field(default_factory=lambda: secrets.token_urlsafe(12))
@@ -1489,6 +1490,13 @@ def create_app(
         _session, device = auth
         return build_mobile_payload(runtime, device)
 
+    @app.get("/api/mobile/shortcuts")
+    @app.put("/api/mobile/shortcuts")
+    async def mobile_shortcuts(
+        request: Request, auth: tuple[Session, Device] = Depends(require_session),
+    ) -> dict[str, Any]:
+        return await shortcut_request(runtime, request, device_id=auth[1].id)
+
     @app.post("/api/mobile/watch-session")
     async def watch_session(request: Request, auth: tuple[Session, Device] = Depends(require_session)) -> dict[str, Any]:
         _, device = auth
@@ -1903,6 +1911,11 @@ def create_app(
         runtime.applications = [item.as_dict() for item in discover_applications()]
         return {"applications": runtime.applications}
 
+    @app.get("/api/admin/shortcuts", dependencies=[Depends(require_admin)])
+    @app.put("/api/admin/shortcuts", dependencies=[Depends(require_admin)])
+    async def admin_shortcuts(request: Request) -> dict[str, Any]:
+        return await shortcut_request(runtime, request)
+
     @app.post("/api/admin/open-share", dependencies=[Depends(require_admin)])
     async def admin_open_share() -> dict[str, str]:
         try:
@@ -1924,6 +1937,8 @@ def create_app(
 
     @app.put("/api/admin/config", dependencies=[Depends(require_admin)])
     async def replace_config(payload: ConfigEnvelope) -> dict[str, Any]:
+        # Shortcut edits have their own revision and may be newer than this form.
+        payload.config.desktop_shortcuts = runtime.store.config.desktop_shortcuts
         runtime.store.replace(payload.config)
         active_device = (
             runtime.store.config.find_device(runtime.active_device_id)
@@ -2224,6 +2239,7 @@ def build_mobile_payload(runtime: Runtime, device: Device) -> dict[str, Any]:
     snapshot = {
         "server": {
             "name": config.server.display_name,
+            "version": runtime.version,
             "public_wifi": runtime.public_wifi,
             "hide_unsupported": config.server.hide_unsupported_mobile_components,
             "max_upload_mb": config.server.max_upload_mb,
@@ -2247,6 +2263,8 @@ def build_mobile_payload(runtime: Runtime, device: Device) -> dict[str, Any]:
         "action_presets": presets,
         "capabilities": runtime.capabilities,
     }
+    if shortcuts.allowed(device):
+        snapshot["shortcuts"] = shortcuts.mobile_items(runtime, config)
     revision_source = json.dumps(
         snapshot,
         ensure_ascii=False,
@@ -2437,6 +2455,32 @@ async def _send_active(runtime: Runtime, message: dict[str, Any]) -> None:
         await runtime.connections.send(message)
     except Exception:
         pass
+
+
+async def shortcut_request(
+    runtime: Runtime, request: Request, *, device_id: str | None = None,
+) -> dict[str, Any]:
+    shortcuts.check_access(runtime, runtime.store.config, device_id)
+    update = None
+    if request.method == "PUT":
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 8192:
+                raise HTTPException(413, "Shortcut settings are too large.")
+            body.extend(chunk)
+        try:
+            update = shortcuts.ShortcutUpdate.model_validate_json(body)
+        except ValueError:
+            raise HTTPException(400, "Choose 1–6 shortcuts with valid labels.") from None
+    async with runtime.shortcut_lock:
+        discovered = await asyncio.to_thread(discover_applications)
+        runtime.applications = [item.as_dict() for item in discovered]
+        result = shortcuts.editor(runtime, device_id, update)
+    if update and device_id is not None:
+        return build_mobile_payload(runtime, runtime.store.config.find_device(device_id))
+    if update:
+        await _send_active(runtime, {"type": "config_changed"})
+    return result
 
 
 def _mobile_command_config(message: dict[str, Any]) -> dict[str, Any] | None:
@@ -3718,7 +3762,11 @@ async def handle_mobile_message(
             )
             return False
         preset_id = str(message.get("preset_id", ""))
-        if preset_id not in _preset_ids_for_device(config, device):
+        if preset_id.startswith("app:"):
+            preset = shortcuts.app_preset(runtime, config, device, preset_id)
+        elif preset_id in _preset_ids_for_device(config, device):
+            preset = config.find_preset(preset_id)
+        else:
             await websocket.send_json(
                 {
                     "type": "error",
@@ -3727,7 +3775,6 @@ async def handle_mobile_message(
                 }
             )
             return False
-        preset = config.find_preset(preset_id)
         if not preset:
             await websocket.send_json(
                 {

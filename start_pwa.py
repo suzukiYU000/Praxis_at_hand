@@ -68,7 +68,7 @@ def bootstrap_without_ensurepip(root: Path) -> Path:
         "267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/pip-26.3.1-py3-none-any.whl"
     )
     digest = "5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb"
-    print("Preparing uv for this checkout…", flush=True)
+    print("Preparing uv for this checkout...", flush=True)
     with tempfile.TemporaryDirectory() as temp:
         with urlopen(url, timeout=30) as response:
             wheel = response.read(3_000_000)

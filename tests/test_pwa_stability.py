@@ -1,12 +1,13 @@
 """In-process checks only. Never attach to the user's active Praxis server."""
 
+import io
 import ipaddress
 import sys
 
 import pytest
 from fastapi.testclient import TestClient
 
-from scripts import phone_setup
+from scripts import phone_setup, uv_bootstrap
 
 PC = "http://127.0.0.1:8875"
 PHONE = "https://192.168.1.10:8880"
@@ -100,3 +101,19 @@ def test_check_does_not_start_server_or_touch_profile(tmp_path, monkeypatch, cap
     report = capsys.readouterr().out
     assert "No eligible LAN" in report and "X11" in report
     assert not list(tmp_path.iterdir())
+
+
+def test_bootstrap_with_a_legacy_windows_output_encoding(tmp_path, monkeypatch):
+    project = tmp_path / "自分のPC"
+    uv = uv_bootstrap.bootstrap_uv_path(project)
+
+    def fake_install(command, **kwargs):
+        if command[1:4] == ["-m", "pip", "install"]:
+            uv.parent.mkdir(parents=True)
+            uv.touch()
+
+    with io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict") as console:
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "stdout", console)
+            assert uv_bootstrap.bootstrap_uv(project, runner=fake_install) == uv
+        assert b".praxis-bootstrap" in console.buffer.getvalue()

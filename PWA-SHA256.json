@@ -70,7 +70,7 @@
   "scripts/phone_setup.html": "de712c49b69c227bd323e4aec28c8c55284c35a8593d71f5dc8b2c87f0348d53",
   "scripts/phone_setup.js": "037af73c8f912a46ea19786ad4e92b9a64ed652a178152bbda3da03c727665d0",
   "scripts/phone_setup.py": "a2e3032b13bf222148a79063a82ee5392d6ea2a3bff770bf444a449296c80375",
-  "scripts/uv_bootstrap.py": "9a7a8477560c8e8af1b9640f64376882deb4c2b7961f09f0b92145ae34c57d0f",
+  "scripts/uv_bootstrap.py": "536d5de3e8eb5aa0b32dd23ff5a5864e9ed73f182f03582c24151c8f35c3c19e",
   "src/praxis/__init__.py": "b56a61ba5f4f9a7b53d7a36f2fc9013abbdad70aba9cf52e66e9f5e6b224c9b8",
   "src/praxis/actions.py": "880e98fb5767c0d360d5b143f94653278bd904879777236c9ce0d372685446cc",
   "src/praxis/app.py": "7c878136dad2e3f8732b4537301d8a54f8764d3579ad3ebf21be3afdcfe36f54",
@@ -104,8 +104,8 @@
   "src/praxis/watch_direct.py": "7b4deb105842f666528323e74db592c805e3f66b5db384cbf92e49a3019bbfa2",
   "src/praxis/web_assets.py": "a19db98a38b3c8bc51624c5787585ecaf381cc0129b1b5dea283341267472ee6",
   "src/praxis/windows_audio.py": "599ef99ff730b253a16dc90f482b778e6e6f4cf09e522dc225313305dc4c8355",
-  "start_pwa.py": "6157971355867b589911c9fe909a0722471b9893508e567af7a49b83cf525a33",
+  "start_pwa.py": "08eb4710071f61f3fe46574b9db02677e15bae72c1371329e8d357ddb5d28342",
   "tests/test_pwa_clone.py": "606c97188b8dae31978744a6e4a92d7d0b958a44590da13d0fe644eef2a3f521",
-  "tests/test_pwa_stability.py": "b868cceea381988dfc55ac7116b559a44aca0adfa5c1e475e3b7eb1ceb371851",
+  "tests/test_pwa_stability.py": "52ff1459570a095c2583c3f544190fcdaa3b16a6215f89d6bc1c8caa02bb5a31",
   "uv.lock": "4ad1d73e857ced0d61d20623e8e465a16e176ed0baaa2279681c9862e0e5f3e4"
 }

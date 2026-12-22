@@ -37,7 +37,9 @@ def find_uv(project_root: Path) -> Path | None:
 
 def bootstrap_uv(project_root: Path, *, runner: Runner = subprocess.run) -> Path:
     environment = project_root / BOOTSTRAP_DIRECTORY
-    print(f"uvが見つからないため、{environment} へ自動導入します。")
+    # Redirected Windows consoles can use a legacy code page. Do not print
+    # the checkout path, which can also contain a private user name.
+    print("Installing uv in .praxis-bootstrap for this checkout.", flush=True)
     try:
         runner(
             [sys.executable, "-m", "venv", str(environment)],
@@ -46,8 +48,7 @@ def bootstrap_uv(project_root: Path, *, runner: Runner = subprocess.run) -> Path
         )
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
-            "uv用の仮想環境を作成できませんでした。Linuxでは "
-            "python3-venv がインストールされているか確認してください。"
+            "Could not create the uv environment. On Linux, check python3-venv."
         ) from exc
 
     environment_python = bootstrap_python_path(project_root)
@@ -65,5 +66,5 @@ def bootstrap_uv(project_root: Path, *, runner: Runner = subprocess.run) -> Path
     )
     uv = bootstrap_uv_path(project_root)
     if not uv.is_file():
-        raise RuntimeError(f"uvの導入後も実行ファイルが見つかりません: {uv}")
+        raise RuntimeError("The uv executable was not found after installation.")
     return uv

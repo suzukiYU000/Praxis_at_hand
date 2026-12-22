@@ -96,8 +96,16 @@ html, .mobile-body { height: 100%; overflow: hidden; }
 .mobile-body.keyboard-active .keyboard-card { min-height: calc(var(--app-viewport-height, 100svh) - 16px); max-height: calc(var(--app-viewport-height, 100svh) - 16px); border-radius: var(--radius-md); }
 .mobile-body.keyboard-active .keyboard-input { min-height: 92px; }
 
-.touchpad { min-height: min(52dvh, 440px); touch-action: none; user-select: none; -webkit-user-select: none; display: grid; place-items: center; position: relative; isolation: isolate; overflow: hidden; background: var(--pad); }
-.touchpad-brand { position: relative; z-index: 2; width: clamp(112px, 30%, 190px); aspect-ratio: 1; display: grid; place-items: center; pointer-events: none; transform: rotate(var(--trackpad-brand-rotation, 0deg)); transform-origin: center; transition: transform 220ms ease-out; }
+.touchpad { min-height: min(52dvh, 440px); padding: 0; touch-action: none; user-select: none; -webkit-user-select: none; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; position: relative; isolation: isolate; overflow: hidden; background: var(--pad); }
+/* Keep the input surface fixed. Its controls share one rotated coordinate space. */
+.trackpad-face {
+  position: relative; z-index: 2; display: grid; place-items: center;
+  width: 100%; height: 100%; container-type: size;
+  transform: rotate(var(--trackpad-rotation, 0deg));
+  pointer-events: none;
+}
+.edge-guarded .trackpad-face { width: 100cqh; height: 100cqw; }
+.touchpad-brand { position: relative; z-index: 2; width: clamp(112px, 30%, 190px); aspect-ratio: 1; display: grid; place-items: center; pointer-events: none; }
 .touchpad-brand img { display: block; width: 100%; height: 100%; object-fit: contain; opacity: .16; user-select: none; -webkit-user-drag: none; transition: opacity 140ms ease, transform 140ms ease; }
 .trackpad-edge-guard { display: none; position: absolute; left: 0; right: 0; height: 20%; z-index: 1; pointer-events: none; background: color-mix(in srgb, var(--muted) 10%, transparent); }
 .edge-guarded .trackpad-edge-guard { display: block; }
@@ -116,10 +124,11 @@ html, .mobile-body { height: 100%; overflow: hidden; }
 [data-trackpad-exit].holding::after { transform: scaleX(1); transition: transform var(--exit-hold) linear; }
 [data-trackpad-exit].holding { background: var(--accent-soft); }
 .touchpad { --actions-bottom: 12px; container-type: size; }
-.touchpad.maximized { --actions-bottom: max(16px, env(safe-area-inset-bottom)); }
-.touchpad.edge-guarded { --actions-bottom: calc(20% + 6px); }
+.touchpad.maximized { --actions-bottom: 16px; }
+.edge-guarded .trackpad-toolbar { inset-inline: clamp(4px, 50% - 150px, 20% + 6px); }
+.edge-guarded .trackpad-actions { width: min(380px, max(60% - 12px, min(100% - 6px, 204px))); }
 .trackpad-actions {
-  position: absolute; z-index: 5; bottom: var(--actions-bottom); inset-inline: 0;
+  position: absolute; z-index: 5; bottom: var(--actions-bottom); inset-inline: 0; pointer-events: auto;
   display: flex; margin: auto; padding: 3px; width: min(380px, 100% - 24px);
   border: 1px solid var(--hairline); border-radius: 17px; background: var(--surface);
 }
@@ -145,11 +154,23 @@ html, .mobile-body { height: 100%; overflow: hidden; }
   .trackpad-actions button { min-height: 44px; font-size: .86rem; }
   .touchpad-brand { margin-bottom: 50px; }
 }
+@container (width < 312px) {
+  .trackpad-toolbar output { display: none; }
+  .trackpad-toolbar button { padding-inline: 7px; }
+  .trackpad-actions button { font-size: .84rem; }
+}
+@container (width < 200px) {
+  .trackpad-toolbar { top: 5px; gap: 4px; }
+  .trackpad-toolbar button { font-size: .7rem; padding-inline: 4px; }
+  .trackpad-actions { padding: 1px; }
+  .trackpad-actions button { font-size: .76rem; padding-inline: 0; }
+  .touchpad-hint { display: none; }
+}
 .mobile-body:has(.touchpad.maximized) .toast { bottom: calc(110px + env(safe-area-inset-bottom)); }
 .touchpad.maximized { position: fixed !important; inset: 0; z-index: 40; width: 100vw; height: var(--app-viewport-height, 100dvh); min-height: var(--app-viewport-height, 100dvh); max-height: 100dvh; margin: 0; padding: 0; border: 0; border-radius: 0; background: var(--pad); }
 .touchpad.maximized.dragging { background: color-mix(in srgb, var(--pad) 80%, var(--accent)); }
 .touchpad.maximized .touchpad-brand { width: clamp(150px, 27vmin, 250px); }
-.touchpad.maximized .trackpad-toolbar { top: max(10px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right)); left: max(10px, env(safe-area-inset-left)); }
+.touchpad.maximized { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 .mobile-shell:has(.touchpad.maximized) :is(.mobile-header, .workspace-tabs, .workspace > :not(.maximized)) { visibility: hidden; }
 
 @keyframes tap-rejected {
@@ -235,6 +256,22 @@ html, .mobile-body { height: 100%; overflow: hidden; }
 .pair-start-note { margin: 16px 8px 0; }
 
 .sheet-dialog { width: min(100%, 560px); max-width: 100%; max-height: 72dvh; margin: auto auto 0; border: 0; border-radius: 22px 22px 0 0; background: var(--surface); color: var(--ink); padding: 10px 16px calc(16px + env(safe-area-inset-bottom)); }
+/* A native scrolling strip outside every hit target, including iOS haptic inputs. */
+.mobile-body { --scroll-gutter: max(44px, env(safe-area-inset-right)); }
+.mobile-body :is(.sheet-dialog, .pin-editor) {
+  padding-right: var(--scroll-gutter);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+.mobile-body .pin-editor { width: min(460px, 100%); }
+.mobile-body .pins-list {
+  margin-right: calc(-1 * var(--scroll-gutter));
+  padding-right: var(--scroll-gutter);
+  overscroll-behavior-y: auto;
+}
+.workspace:not(.shortcut-view):has(> .action-tile, .dial-wrap, input[type="range"]) {
+  padding-right: var(--scroll-gutter);
+}
 .sheet-dialog::backdrop, .alert-dialog::backdrop { background: rgba(0,0,0,.36); backdrop-filter: blur(2px); }
 .sheet-handle { width: 36px; height: 5px; border-radius: 3px; background: var(--hairline-strong); margin: 0 auto 14px; }
 .sheet-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
@@ -278,7 +315,7 @@ html, .mobile-body { height: 100%; overflow: hidden; }
 #mouseSpeedSetting { margin-bottom: 12px; }
 .speed-heading { display: flex; align-items: center; gap: 10px; font-weight: 600; }
 .speed-heading output { font-variant-numeric: tabular-nums; color: var(--muted); }
-.speed-heading button { margin-left: auto; margin-right: -8px; }
+.speed-heading button { margin-left: auto; margin-right: 0; }
 #mouseSpeedSetting input[type="range"] { display: block; width: 100%; height: 44px; margin: -5px 0 0; accent-color: var(--accent); }
 #pinChoices { display: grid; margin-bottom: 14px; }
 #pinChoices label { display: flex; gap: 12px; align-items: center; min-height: 48px; }

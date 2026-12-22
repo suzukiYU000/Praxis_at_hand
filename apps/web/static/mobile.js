@@ -301,7 +301,7 @@ function applyBootstrap(payload) {
   if (!activeProfile && payload.profiles.length) {
     payload.device.active_profile_id = payload.profiles[0].id;
   }
-  const workspaceIds = currentProfile()?.workspaces.map((item) => item.id) || [];
+  const workspaceIds = visibleWorkspaces().map(item => item.id);
   if (!workspaceIds.includes(state.activeWorkspaceId)) state.activeWorkspaceId = workspaceIds[0] || null;
   renderAll();
   hideConnection(state.ws?.readyState === WebSocket.OPEN ? "connected" : "connecting");
@@ -312,9 +312,17 @@ function currentProfile() {
   return state.bootstrap.profiles.find((item) => item.id === state.bootstrap.device.active_profile_id) || state.bootstrap.profiles[0] || null;
 }
 
+function visibleWorkspaces() {
+  // Hide the built-in tab only. Its controls still belong to the shortcut picker.
+  return (currentProfile()?.workspaces || []).filter(item =>
+    item.id !== "workspace_windows" &&
+    (item.id !== "workspace_keyboard" || state.bootstrap.server.phone_keyboard !== false)
+  );
+}
+
 function currentWorkspace() {
-  const profile = currentProfile();
-  return profile?.workspaces.find((item) => item.id === state.activeWorkspaceId) || profile?.workspaces[0] || null;
+  const items = visibleWorkspaces();
+  return items.find(item => item.id === state.activeWorkspaceId) || items[0] || null;
 }
 
 function presetMap() {
@@ -582,25 +590,22 @@ function editShortcuts(key, choices, visible, revision) {
 }
 
 function renderWorkspaceTabs() {
-  const profile = currentProfile();
-  tabsEl.replaceChildren();
-  tabsEl.classList.toggle("many-tabs", (profile?.workspaces.length || 0) > 5);
-  if (!profile || profile.workspaces.length <= 1) {
-    tabsEl.hidden = true;
-    return;
-  }
-  tabsEl.hidden = false;
-  const items = isCompactDesktop()
+  const workspaces = visibleWorkspaces();
+  const compact = isCompactDesktop();
+  const items = compact
     ? ["workspace_pointer", "workspace_keyboard", "workspace_quick"]
-        .map((id) => profile.workspaces.find((item) => item.id === id))
-    : profile.workspaces;
+        .map(id => workspaces.find(item => item.id === id)).filter(Boolean)
+    : workspaces;
+  tabsEl.replaceChildren();
+  tabsEl.classList.toggle("many-tabs", items.length > 5);
+  tabsEl.hidden = items.length <= 1;
+  if (tabsEl.hidden) return;
   for (const item of items) {
-    if (item.id === "workspace_keyboard" && state.bootstrap.server.phone_keyboard === false) continue;
     const button = document.createElement("button");
     button.type = "button";
     button.className = `workspace-tab${item.id === state.activeWorkspaceId ? " active" : ""}`;
     if (item.id === state.activeWorkspaceId) button.setAttribute("aria-current", "page");
-    const label = isCompactDesktop() && item.id === "workspace_quick" ? "Shortcuts" : item.name;
+    const label = compact && item.id === "workspace_quick" ? "Shortcuts" : item.name;
     button.innerHTML = `<span class="tab-glyph" aria-hidden="true">${iconMarkup(item.icon)}</span><span>${escapeHtml(label)}</span>`;
     button.addEventListener("click", () => {
       stopAllSensors();
@@ -1165,46 +1170,45 @@ function renderTouchpad(component) {
   card.className = "component-card touchpad";
   card.setAttribute("aria-label", component.label || "Trackpad");
   let rotation = normalizeTrackpadRotation(component.config.rotation_degrees);
-  let visualRotation = -rotation;
   card.innerHTML = `
     <div class="trackpad-edge-guard trackpad-edge-guard-top" aria-hidden="true"></div>
     <div class="trackpad-edge-guard trackpad-edge-guard-bottom" aria-hidden="true"></div>
-    <div class="trackpad-toolbar">
-      <output data-trackpad-rotation>Angle ${rotation}°</output>
-      <button type="button" data-trackpad-rotate aria-label="Rotate by 90 degrees">Rotate 90°</button>
-      <button type="button" data-trackpad-maximize>Full screen</button>
-      <button type="button" data-trackpad-exit data-haptic="off" aria-label="Hold to exit full screen for one second" hidden>Hold to exit</button>
-    </div>
-    <div class="touchpad-brand" aria-hidden="true">
-      <img src="/static/praxis-trackpad-mark.png?v=2" alt="" draggable="false">
-    </div>
-    <div class="touchpad-hint" aria-hidden="true">
-      <span>Two fingers to scroll</span><span class="selection-hint">Lift and swipe again to extend</span>
-    </div>
-    <div class="trackpad-actions" role="group" aria-label="Mouse and text selection">
-      <button type="button" data-trackpad-click aria-label="Click left mouse button">Click</button>
-      <button type="button" data-trackpad-select data-haptic="off" aria-pressed="false">Select</button>
-      ${state.bootstrap.server.copy_selection ? '<button type="button" data-trackpad-copy aria-label="Copy selection on PC">Copy</button>' : ''}
+    <div class="trackpad-face">
+      <div class="trackpad-toolbar">
+        <output data-trackpad-rotation>Angle ${rotation}°</output>
+        <button type="button" data-trackpad-rotate aria-label="Rotate by 90 degrees">Rotate 90°</button>
+        <button type="button" data-trackpad-maximize>Full screen</button>
+        <button type="button" data-trackpad-exit data-haptic="off" aria-label="Hold to exit full screen for one second" hidden>Hold to exit</button>
+      </div>
+      <div class="touchpad-brand" aria-hidden="true">
+        <img src="/static/praxis-trackpad-mark.png?v=2" alt="" draggable="false">
+      </div>
+      <div class="touchpad-hint" aria-hidden="true">
+        <span>Two fingers to scroll</span><span class="selection-hint">Lift and swipe again to extend</span>
+      </div>
+      <div class="trackpad-actions" role="group" aria-label="Mouse and text selection">
+        <button type="button" data-trackpad-click aria-label="Click left mouse button">Click</button>
+        <button type="button" data-trackpad-select data-haptic="off" aria-pressed="false">Select</button>
+        ${state.bootstrap.server.copy_selection ? '<button type="button" data-trackpad-copy aria-label="Copy selection on PC">Copy</button>' : ''}
+      </div>
     </div>`;
   const rotationOutput = card.querySelector("[data-trackpad-rotation]");
   const rotateButton = card.querySelector("[data-trackpad-rotate]");
   const maximizeButton = card.querySelector("[data-trackpad-maximize]");
   const exitButton = card.querySelector("[data-trackpad-exit]");
-  const brand = card.querySelector(".touchpad-brand");
-  const updateEdgeGuard = () => {
+  const updateOrientation = () => {
     const guarded = rotation === 90 || rotation === 270;
+    // Only rotate the UI. Pointer deltas and edge rejection use the unrotated card.
+    card.style.setProperty("--trackpad-rotation", `${-rotation}deg`);
+    rotationOutput.textContent = `Angle ${rotation}°`;
     card.classList.toggle("edge-guarded", guarded);
     card.setAttribute("aria-label", `${component.label || "Trackpad"}${guarded ? ". Use the middle 60 percent. The edges are disabled." : ""}`);
   };
-  updateEdgeGuard();
-  brand.style.setProperty("--trackpad-brand-rotation", `${visualRotation}deg`);
+  updateOrientation();
   rotateButton.addEventListener("click", () => {
     card.cancelGesture();
     rotation = (rotation + 90) % 360;
-    visualRotation -= 90;
-    rotationOutput.textContent = `Angle ${rotation}°`;
-    brand.style.setProperty("--trackpad-brand-rotation", `${visualRotation}deg`);
-    updateEdgeGuard();
+    updateOrientation();
   });
   const setMaximized = maximized => {
     const transferFocus = document.activeElement === (maximized ? maximizeButton : exitButton);
@@ -2135,7 +2139,7 @@ function componentCard(label) {
 
 async function selectProfile(profileId) {
   state.bootstrap.device.active_profile_id = profileId;
-  state.activeWorkspaceId = state.bootstrap.profiles.find((item) => item.id === profileId)?.workspaces[0]?.id || null;
+  state.activeWorkspaceId = visibleWorkspaces()[0]?.id || null;
   profileDialog.close();
   send({ type: "profile_select", profile_id: profileId });
   renderAll();

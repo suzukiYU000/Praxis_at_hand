@@ -2,6 +2,12 @@
 
 配布ブランチは [codex/praxis-pwa](https://github.com/suzukiYU000/Praxis_at_hand/tree/codex/praxis-pwa) です。特定の版を取得する場合は [Gitタグ一覧](https://github.com/suzukiYU000/Praxis_at_hand/tags) から `pwa-v` で始まるタグを選びます。バージョン番号はPCのセットアップ画面右上と、接続後のスマホの **Settings** 下部で確認できます。
 
+## 0.2.1 — 2026-12-22
+
+- **Settings** とショートカット編集画面の右端に、ボタンやスライダーに触れずにスクロールできる余白を設けました。
+- **Rotate 90°** で **Click / Select / Copy**、操作のヒント、全画面のボタンもトラックパッドと一緒に回転します。
+- **All controls** から **Windows** タブを外しました。登録済みのショートカットはそのまま使えます。ウィンドウ操作の追加は **Shortcuts → Edit → Controls** から行えます。
+
 ## 0.2.0 — 2026-12-22
 
 - PCで検出したアプリを検索し、スマホの **Shortcuts** に追加できます。従来の音量調整やウィンドウ操作も **Controls** から選べます。

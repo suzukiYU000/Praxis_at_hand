@@ -59,6 +59,19 @@ def send(phone, sender, recipient="pc", content=b"Hello", name=None):
     return phone.post(API + "send", headers=headers, content=content)
 
 
+def test_install_manifests_register_the_same_photo_target(room):
+    _, _, phone, _ = room
+    for path in ("/static/direct.webmanifest?v=2", "/manifest.webmanifest"):
+        response = phone.get(path)
+        assert response.status_code == 200
+        target = response.json()["share_target"]
+        assert target["method"] == "POST" and target["action"] == "/share"
+        assert target["enctype"] == "multipart/form-data"
+        files = target["params"]["files"][0]
+        assert files["name"] == "files" and "image/*" in files["accept"]
+    assert phone.get("/sw.js").status_code == 200
+
+
 def test_inbox_is_local_and_never_saves_until_confirmed(room, tmp_path):
     setup, pc, phone, opened = room
     guest = join(pc, phone, "友人")
@@ -234,3 +247,65 @@ def test_save_succeeds_when_file_manager_unavailable(room, monkeypatch, tmp_path
     answer = mail.save_to_downloads("メモ.txt", b"ok")
     assert not answer["opened"]
     assert (tmp_path / "downloads/PraxisMail/メモ.txt").read_bytes() == b"ok"
+
+
+def test_ios_shortcut_key_sends_only_and_can_be_revoked(room):
+    setup, pc, phone, opened = room
+    code = pc.post("/setup/code", headers=LOCAL).json()["webCode"]
+    token = phone.post("/api/pair-code", content=code, headers=LAN).json()
+    session = phone.post("/api/pair", json=token).json()["session_token"]
+    controller = {**LAN, "Authorization": "Bearer " + session}
+    route = API + "ios/"
+    assert phone.post(API + "share-key", headers=controller).status_code == 403
+    with phone.websocket_connect(f"wss://192.168.1.10:8880/ws/mobile?session={session}") as ws:
+        assert ws.receive_json()["type"] == "bootstrap"
+        guest = join(pc, phone, "テスト")
+        assert phone.post(API + "share-key", headers=guest).status_code == 404
+        assert (
+            phone.post(
+                API + "share-key", headers={"Authorization": "Bearer " + session}
+            ).status_code
+            == 403
+        )
+        old = phone.post(API + "share-key", headers=controller).json()["key"]
+        key = phone.post(API + "share-key", headers=controller).json()["key"]
+        assert phone.get(route + "recipients", headers={"X-Praxis-Key": old}).status_code == 401
+        assert key not in setup.web.state.runtime.store.config.model_dump_json()
+        assert (
+            phone.get(API + "state", headers={"Authorization": "Bearer " + key}).status_code == 401
+        )
+        assert (
+            phone.get(
+                "/api/mobile/bootstrap", headers={"Authorization": "Bearer " + key}
+            ).status_code
+            == 401
+        )
+        native = {"X-Praxis-Key": key}
+        assert phone.get(route + "recipients", headers={**native, **LOCAL}).status_code == 403
+        targets = phone.get(route + "recipients", headers=native).text.splitlines()
+        assert len(targets) == 2 and targets[1].startswith("テスト")
+        photo = {"file": ("風景.jpg", b"photo-data", "image/jpeg")}
+
+        def share(name, auth=native):
+            return phone.post(route + "send", headers=auth, data={"to": name}, files=photo)
+
+        assert share(targets[0], {}).status_code == 401
+        assert share("missing").status_code == 409
+        assert share(targets[1]).is_success
+        received = phone.get(API + "state", headers=guest).json()["items"][0]
+        assert received["name"] == "風景.jpg"
+        assert phone.post(API + "save/" + received["id"], headers=guest).content == b"photo-data"
+        assert not opened and not setup.mail.inbox
+        assert share(targets[0]).is_success
+        assert not opened
+        key_id = pc.get(SETUP + "state").json()["items"][0]["id"]
+        assert pc.post(SETUP + "decline/" + key_id, headers=LOCAL).is_success
+        assert phone.post(API + "revoke-key", headers=controller).is_success
+        assert share(targets[0]).status_code == 401
+        key = phone.post(API + "share-key", headers=controller).json()["key"]
+    pc.post("/setup/stop", headers=LOCAL)
+    pc.post("/setup/start", headers=LOCAL)
+    assert share(targets[0], {"X-Praxis-Key": key}).is_success
+    pc.post("/setup/forget", headers=LOCAL)
+    pc.post("/setup/start", headers=LOCAL)
+    assert share(targets[0], {"X-Praxis-Key": key}).status_code == 401

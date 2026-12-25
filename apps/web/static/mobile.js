@@ -431,6 +431,7 @@ function renderMotionSettings(profile) {
 function renderProfileButton() {
   const profile = currentProfile();
   renderMotionSettings(profile);
+  $("#copySelected").hidden = !state.bootstrap.server.copy_selection;
   $("#profileName").textContent = profile?.name || "No profile";
   $("#pcVersion").textContent = state.bootstrap.server.version ? "Praxis PC v" + state.bootstrap.server.version : "";
   const mode = $("#controlsMode");
@@ -1004,7 +1005,7 @@ function renderButton(component, preset) {
   return button;
 }
 
-function attachIntentionalTap(button, callback, { onTouchRelease = false, onHold = null } = {}) {
+function attachIntentionalTap(button, callback, { onTouchRelease = false } = {}) {
   const rejectAfterMs = 600;
   const maxTravelPx = 10;
   let contact = null;
@@ -1032,10 +1033,8 @@ function attachIntentionalTap(button, callback, { onTouchRelease = false, onHold
   };
 
   button.addEventListener("pointerdown", (event) => {
-    if (event.pointerType !== "touch" && event.pointerType !== "pen" &&
-        !(onHold && event.pointerType === "mouse" && event.button === 0)) return;
+    if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
     if (onTouchRelease && !event.isPrimary) return;
-    if (onHold) button.setPointerCapture?.(event.pointerId);
     const nextContact = {
       pointerId: event.pointerId,
       startedAt: performance.now(),
@@ -1048,10 +1047,6 @@ function attachIntentionalTap(button, callback, { onTouchRelease = false, onHold
     nextContact.timer = setTimeout(() => {
       if (contact !== nextContact) return;
       nextContact.rejected = true;
-      if (onHold) {
-        if (!contact.moved && button.isConnected !== false && !document.hidden) onHold();
-        return;
-      }
       mobileHaptics.trigger("selection");
       button.classList.add("tap-rejected");
       setTimeout(() => button.classList.remove("tap-rejected"), 320);
@@ -1066,7 +1061,6 @@ function attachIntentionalTap(button, callback, { onTouchRelease = false, onHold
   });
   button.addEventListener("pointerup", (event) => finish(event));
   button.addEventListener("pointercancel", (event) => finish(event, true));
-  if (onHold) button.addEventListener("lostpointercapture", (event) => finish(event, true));
   button.addEventListener("contextmenu", (event) => event.preventDefault());
   button.addEventListener("click", (event) => {
     // Keyboard and assistive technology clicks have no preceding touch.
@@ -1080,13 +1074,6 @@ function attachIntentionalTap(button, callback, { onTouchRelease = false, onHold
     }
     callback();
   });
-  return () => {
-    if (contact) {
-      clearTimeout(contact.timer);
-      contact = null;
-      suppressClickUntil = performance.now() + 800;
-    }
-  };
 }
 
 function attachLongPress(button, callback) {
@@ -1198,11 +1185,11 @@ function renderTouchpad(component) {
         <img src="/static/praxis-trackpad-mark.png?v=2" alt="" draggable="false">
       </div>
       <div class="touchpad-hint" aria-hidden="true">
-        <span>Hold Left click to select</span><span class="selection-hint">Lift and swipe again to extend</span>
+        Hold a button and drag with another finger
       </div>
       <div class="trackpad-actions" role="group" aria-label="Mouse and text selection">
-        <button type="button" data-trackpad-left data-haptic="off" aria-label="Left click. Hold to select" aria-pressed="false">Left click</button>
-        <button type="button" data-trackpad-right data-haptic="off">Right click</button>
+        <button type="button" data-trackpad-left data-haptic="off" aria-pressed="false">Left click</button>
+        <button type="button" data-trackpad-right data-haptic="off" aria-pressed="false">Right click</button>
       </div>
     </div>`;
   const rotationOutput = card.querySelector("[data-trackpad-rotation]");
@@ -1274,9 +1261,8 @@ function attachTouchpad(element, config, getRotation = () => 0) {
   let dragging = false;
   const leftButton = element.querySelector("[data-trackpad-left]");
   const rightButton = element.querySelector("[data-trackpad-right]");
-  const canCopy = Boolean(state.bootstrap?.server?.copy_selection);
-  let selection = null;
-  let selectionTimer = null;
+  const held = new Map();
+  let releaseListeners = null;
   let lastCenter = null;
   let moveFrame = null;
   let moveTimer = null;
@@ -1463,69 +1449,86 @@ function attachTouchpad(element, config, getRotation = () => 0) {
   const releaseDrag = () => {
     clearTimeout(dragTimer);
     dragTimer = null;
-    if (selection) {
-      clearTimeout(selectionTimer);
-      selection.abort();
-      selection = null;
-      element.classList.remove("selecting");
-      leftButton.textContent = "Left click";
-      leftButton.setAttribute("aria-label", "Left click. Hold to select");
-      leftButton.setAttribute("aria-pressed", "false");
-      rightButton.textContent = "Right click";
-      rightButton.disabled = false;
-    }
     if (dragging && state.ws?.readyState === WebSocket.OPEN) send({ type: "pointer_up", button: "left" });
     dragging = false;
-    element.classList.remove("dragging");
+    if (!held.size) element.classList.remove("dragging");
   };
-  // Only a hold on Left click keeps the PC button down between swipes. A regular
-  // long press still releases as soon as the finger leaves the pad.
-  const scheduleSelectionRelease = () => {
-    clearTimeout(selectionTimer);
-    selectionTimer = setTimeout(cancelGesture, 30000);
-  };
-  const startSelection = () => {
-    if (dragging || pointers.size || !send({ type: "pointer_down", button: "left" })) return;
-    dragging = true;
-    selection = new AbortController();
-    const options = { signal: selection.signal };
-    // WebKit focuses the parent workspace when the bare pad is touched.
-    const cancelOutside = event => {
-      if (event.type === "focusin" && event.target === workspaceEl) return;
-      if (!element.contains(event.target)) cancelGesture();
-    };
-    document.addEventListener("pointerdown", cancelOutside, { ...options, capture: true });
-    document.addEventListener("focusin", cancelOutside, options);
-    document.addEventListener("visibilitychange", cancelGesture, { ...options, capture: true });
-    window.addEventListener("blur", cancelGesture, options);
-    window.addEventListener("pagehide", cancelGesture, { ...options, capture: true });
-    state.ws.addEventListener("close", cancelGesture, options);
-    scheduleSelectionRelease();
-    leftButton.textContent = "Done";
-    leftButton.setAttribute("aria-label", "Done");
-    leftButton.setAttribute("aria-pressed", "true");
-    if (canCopy) rightButton.textContent = "Copy";
-    else rightButton.disabled = true;
-    element.classList.add("selecting", "dragging");
-    mobileHaptics.trigger("selection");
-  };
-  const cancelLeft = attachIntentionalTap(leftButton, () => {
-    if (selection) cancelGesture();
-    else if (!pointers.size && !dragging) send({ type: "pointer_click", button: "left" });
-  }, { onTouchRelease: true, onHold: startSelection });
-  leftButton.addEventListener("keydown", event => {
-    if (event.shiftKey && event.key === "Enter") {
-      event.preventDefault();
-      startSelection();
+
+  // Button contacts are independent of the fingers moving across the pad.
+  // A released button never turns a remaining finger into a tap.
+  function releaseButton(button) {
+    const press = held.get(button);
+    if (!press) return;
+    held.delete(button);
+    resetInertia();
+    flushPointerMove(true);
+    if (state.ws === press.socket && press.socket.readyState === WebSocket.OPEN) {
+      send({ type: "pointer_up", button: press.name });
     }
-  });
-  const cancelRight = attachIntentionalTap(rightButton, () => {
-    if (pointers.size) return;
-    if (selection && canCopy) {
-      cancelGesture();
-      send({ type: "copy_selection", request_id: uid("copy") });
-    } else if (!dragging) send({ type: "pointer_click", button: "right" });
-  }, { onTouchRelease: true });
+    button.setAttribute("aria-pressed", "false");
+    if (!held.size) {
+      releaseListeners.abort();
+      releaseListeners = null;
+      element.classList.remove("dragging");
+    }
+  }
+  function pressButton(button, name, id) {
+    if (held.has(button) || state.ws?.readyState !== WebSocket.OPEN) return;
+    resetInertia();
+    flushPointerMove(true);
+    releaseDrag();
+    if (!send({ type: "pointer_down", button: name })) return;
+    if (pointers.size) gestureCancelled = true;
+    held.set(button, { name, id, socket: state.ws });
+    button.setAttribute("aria-pressed", "true");
+    element.classList.add("dragging");
+    if (releaseListeners) return;
+    releaseListeners = new AbortController();
+    const options = { signal: releaseListeners.signal, capture: true };
+    document.addEventListener("visibilitychange", cancelGesture, options);
+    window.addEventListener("blur", cancelGesture, options);
+    window.addEventListener("pagehide", cancelGesture, options);
+    state.ws.addEventListener("close", cancelGesture, options);
+    // Also handle loss of capture on browsers that retarget the last contact.
+    const finish = event => {
+      for (const [control, press] of held) {
+        if (press.id === event.pointerId) releaseButton(control);
+      }
+    };
+    document.addEventListener("pointerup", finish, options);
+    document.addEventListener("pointercancel", finish, options);
+  }
+  for (const [button, name] of [[leftButton, "left"], [rightButton, "right"]]) {
+    button.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || held.has(button)) return;
+      event.preventDefault();
+      button.setPointerCapture(event.pointerId);
+      pressButton(button, name, event.pointerId);
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      button.addEventListener(type, event => {
+        if (held.get(button)?.id === event.pointerId) releaseButton(button);
+      });
+    }
+    button.addEventListener("contextmenu", event => event.preventDefault());
+    button.addEventListener("keydown", event => {
+      if (!["Enter", " "].includes(event.key)) return;
+      event.preventDefault();
+      if (!event.repeat) pressButton(button, name, event.key);
+    });
+    button.addEventListener("keyup", event => {
+      if (held.get(button)?.id === event.key) releaseButton(button);
+    });
+    button.addEventListener("blur", () => {
+      if (typeof held.get(button)?.id === "string") releaseButton(button);
+    });
+    button.addEventListener("click", event => {
+      event.preventDefault();
+      // Allow an assistive-technology activation with no pointer/key sequence.
+      if (!event.detail && !event.pointerType && !held.size && !dragging)
+        send({ type: "pointer_click", button: name });
+    });
+  }
 
   interactionTarget.addEventListener("pointerdown", (event) => {
     // Toolbar taps belong to their buttons, including the iOS haptic switch
@@ -1554,8 +1557,8 @@ function attachTouchpad(element, config, getRotation = () => 0) {
       gestureMaxPointers = 2;
     }
     lastCenter = center();
-    if (selection) {
-      clearTimeout(selectionTimer);
+    if (held.size) {
+      gestureCancelled = true;
     } else if (gestureMaxPointers === 1) {
       dragTimer = setTimeout(() => {
         if (moved < 8 && pointers.size === 1 && gestureMaxPointers === 1) {
@@ -1595,7 +1598,7 @@ function attachTouchpad(element, config, getRotation = () => 0) {
       const correctedDelta = reconcileInertia(delta.x, delta.y);
       updatePointerVelocity(delta.x, delta.y, eventGap);
       queuePointerMove(correctedDelta.x, correctedDelta.y);
-      if (!selection) startInertiaWatch();
+      if (!held.size) startInertiaWatch();
     } else if (gestureMaxPointers === 2 && pointers.size === 2) {
       resetInertia();
       const speed = state.scrollSpeed ?? 1;
@@ -1614,7 +1617,7 @@ function attachTouchpad(element, config, getRotation = () => 0) {
     dragTimer = null;
     if (!canClick) gestureCancelled = true;
     const wasDragging = dragging;
-    if (wasDragging && !selection) releaseDrag();
+    if (wasDragging) releaseDrag();
 
     if (pointers.size) {
       lastCenter = center();
@@ -1640,19 +1643,16 @@ function attachTouchpad(element, config, getRotation = () => 0) {
     gestureMaxPointers = 0;
     gestureCancelled = false;
     lastCenter = null;
-    if (selection) scheduleSelectionRelease();
   };
   interactionTarget.addEventListener("pointerup", (event) => end(event, !isGuardedEdge(event)));
   const interrupted = event => {
     if (!pointers.has(event.pointerId)) return;
-    if (selection) cancelGesture();
-    else end(event, false);
+    end(event, false);
   };
   interactionTarget.addEventListener("pointercancel", interrupted);
   interactionTarget.addEventListener("lostpointercapture", interrupted);
   function cancelGesture() {
-    cancelLeft();
-    cancelRight();
+    for (const button of held.keys()) releaseButton(button);
     for (const pointerId of [...pointers.keys()]) end({ pointerId }, false);
     releaseDrag();
   }
@@ -2686,6 +2686,10 @@ for (const [name, setting] of Object.entries(motionSettings)) {
   $("#" + name).addEventListener("input", event => setMotionSetting(name, event.target.valueAsNumber, true));
   $(setting.reset).addEventListener("click", () => setMotionSetting(name, null, true));
 }
+$("#copySelected").addEventListener("click", () => {
+  profileDialog.close();
+  send({ type: "copy_selection", request_id: uid("copy") });
+});
 $("#profileButton").addEventListener("click", () => profileDialog.showModal());
 document.addEventListener("click", (event) => {
   const control = event.target.closest("button, .file-picker-label");

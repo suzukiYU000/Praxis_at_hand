@@ -386,12 +386,15 @@ class PhoneSetup:
     async def mail_response(self, request, *, pc):
         expected = f"http://{self.local}" if pc else f"https://{self.secure}"
         origin = request.headers.get("origin")
-        if (request.method != "GET" or origin) and origin != expected:
+        # Native iOS Shortcuts sends no Origin. Only its two scoped routes accept
+        # that form of POST. They authenticate with a separate X-Praxis-Key.
+        ios = not pc and request.url.path.startswith("/api/mail/ios/")
+        if (origin is not None or (request.method != "GET" and not ios)) and origin != expected:
             return Response(status_code=403, headers=HEADERS)
         if not self.mail:
             return JSONResponse({"detail": "Start Web first."}, 409, headers=HEADERS)
         try:
-            result = await self.mail.handle(request, pc=pc)
+            result = await self.mail.shortcut(request) if ios else await self.mail.handle(request, pc=pc)
         except HTTPException as error:
             return JSONResponse({"detail": error.detail}, error.status_code, headers=HEADERS)
         if isinstance(result, Response):

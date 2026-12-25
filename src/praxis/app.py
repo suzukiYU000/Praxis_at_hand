@@ -1384,10 +1384,13 @@ def create_app(
         )
 
     @app.get("/manifest.webmanifest")
-    async def manifest() -> FileResponse:
-        return FileResponse(
-            STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json"
-        )
+    async def manifest() -> Response:
+        manifest_path = STATIC_DIR / "manifest.webmanifest"
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not (allow_pairing_code and scheme == "https"):
+            payload.pop("share_target", None)
+        return JSONResponse(payload, media_type="application/manifest+json",
+                            headers={"Cache-Control": "no-cache"})
 
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon() -> FileResponse:

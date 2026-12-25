@@ -14,14 +14,17 @@ import webbrowser
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from fastapi import HTTPException
 from platformdirs import user_downloads_path
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect, Request
-from starlette.responses import Response
+from starlette.responses import PlainTextResponse, Response
 
 from .platform_paths import PathOpenUnavailableError, open_path
+from .security import hash_secret, verify_secret
 
 PC = "pc"
 MAX_FILE = 25 * 1024**2
@@ -31,6 +34,50 @@ TTL = 600
 PRESENCE = 15
 GUEST_IDLE = 600
 GUEST_LIFE = 3600
+
+
+class ShortcutForm(MultiPartParser):
+    # A shared photo stays in memory until a recipient approves it.
+    spool_max_size = MAX_FILE + MAX_TEXT + 1
+
+
+async def shortcut_file(request: Request, size: int, *, chunked: bool):
+    async def chunks():
+        total = 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > size:
+                raise HTTPException(413, "Too large.")
+            yield chunk
+        if not chunked and total != size:
+            raise HTTPException(400, "Incomplete upload.")
+
+    if request.headers.get("content-type", "").split(";")[0] != "multipart/form-data":
+        raise HTTPException(415, "Set Request Body to Form.")
+    try:
+        form = await ShortcutForm(
+            request.headers, chunks(), max_fields=2, max_files=1, max_part_size=MAX_TEXT
+        ).parse()
+    except (MultiPartException, ValueError, UnicodeError):
+        raise HTTPException(400, "Choose one file or message and a recipient.") from None
+    try:
+        label, item = form.get("to"), form.get("file")
+        if len(form.multi_items()) != 2 or not isinstance(label, str) or not label.strip():
+            raise HTTPException(400, "Choose a recipient.")
+        if isinstance(item, UploadFile):
+            if not item.size or item.size > MAX_FILE:
+                raise HTTPException(413, "Choose one nonempty file up to 25 MiB.")
+            return label, filename(quote(item.filename or "Photo.jpg")), False, await item.read()
+        if isinstance(item, str) and len(item.encode()) <= MAX_TEXT:
+            return (
+                label,
+                datetime.now().strftime("PraxisMail-%Y%m%d-%H%M%S.txt"),
+                True,
+                item.encode(),
+            )
+        raise HTTPException(400, "Add a Form field named file.")
+    finally:
+        await form.close()
 
 
 def _clean(value: str) -> str:
@@ -266,23 +313,65 @@ class PraxisMail:
             "maxText": MAX_TEXT,
         }
 
-    async def send(self, request: Request, peer: Member):
+    def shortcut_owner(self, request: Request) -> Member:
+        # Apple Shortcuts has a separate send-only key. It is never a session token.
+        secret = request.headers.get("x-praxis-key", "")
+        if not self.closed and 32 <= len(secret) <= 96:
+            for device in self.runtime.store.config.devices:
+                if (
+                    device.enabled
+                    and device.mail_share_hash
+                    and verify_secret(secret, device.mail_share_hash)
+                ):
+                    peer = next((p for p in self.members.values() if p.device == device.id), None)
+                    if peer:
+                        return peer
+                    peer = self.register(_clean(device.name).strip()[:32] or "iPhone", device.id)
+                    peer.seen = time.monotonic() - PRESENCE - 1
+                    return peer
+        raise HTTPException(401, "Check your PraxisMail shortcut key.")
+
+    def shortcut_targets(self, peer: Member):
+        return {
+            r["label"].replace("\n", " ").replace("\r", " "): r["id"]
+            for r in self.recipients(peer.id)
+        }
+
+    async def shortcut(self, request: Request):
+        self.prune()
+        peer = self.shortcut_owner(request)
+        if request.method == "GET" and request.url.path == "/api/mail/ios/recipients":
+            return PlainTextResponse("\n".join(self.shortcut_targets(peer)))
+        if request.method == "POST" and request.url.path == "/api/mail/ios/send":
+            await self.send(request, peer, shortcut=True)
+            return PlainTextResponse("Sent. Waiting for the recipient to save.")
+        raise HTTPException(404, "Unsupported shortcut action.")
+
+    async def send(self, request: Request, peer: Member, *, shortcut=False):
         target = request.headers.get("x-praxis-to", "")
-        if target not in {v["id"] for v in self.recipients(peer.id)}:
+        if not shortcut and target not in {v["id"] for v in self.recipients(peer.id)}:
             raise HTTPException(409, "Recipient unavailable. Choose again.")
         is_text = request.headers.get("content-type", "").split(";")[0] == "text/plain"
-        if not is_text and request.headers.get("content-type") != "application/octet-stream":
+        if (
+            not shortcut
+            and not is_text
+            and request.headers.get("content-type") != "application/octet-stream"
+        ):
             raise HTTPException(415, "Choose text or one file.")
-        name = (
-            datetime.now().strftime("PraxisMail-%Y%m%d-%H%M%S.txt")
-            if is_text
-            else filename(request.headers.get("x-praxis-name", ""))
-        )
+        if not shortcut:
+            name = (
+                datetime.now().strftime("PraxisMail-%Y%m%d-%H%M%S.txt")
+                if is_text
+                else filename(request.headers.get("x-praxis-name", ""))
+            )
         length = request.headers.get("content-length", "")
-        if request.headers.get("transfer-encoding") or not re.fullmatch("[0-9]{1,10}", length):
+        encoding = request.headers.get("transfer-encoding", "").lower()
+        chunked = shortcut and not length and encoding == "chunked"
+        limit = MAX_FILE + MAX_TEXT if shortcut else (MAX_TEXT if is_text else MAX_FILE)
+        if not chunked and (encoding or not re.fullmatch("[0-9]{1,10}", length)):
             raise HTTPException(411, "File size required.")
-        size = int(length)
-        if size > (MAX_TEXT if is_text else MAX_FILE):
+        size = limit if chunked else int(length)
+        if size > limit:
             raise HTTPException(413, "Text limit 64 KiB. File limit 25 MiB.")
         if len(peer.recent) == peer.recent.maxlen and time.monotonic() - peer.recent[0] < 10:
             raise HTTPException(429, "Wait a few seconds before sending again.")
@@ -304,10 +393,16 @@ class PraxisMail:
                     body.extend(part)
 
             try:
-                await asyncio.wait_for(read(), timeout=90)
+                if shortcut:
+                    label, name, is_text, body = await asyncio.wait_for(
+                        shortcut_file(request, size, chunked=chunked), timeout=90
+                    )
+                    target = self.shortcut_targets(peer).get(label, "")
+                else:
+                    await asyncio.wait_for(read(), timeout=90)
             except (asyncio.TimeoutError, ClientDisconnect):
                 raise HTTPException(408, "Transfer timed out.") from None
-            if len(body) != size:
+            if not shortcut and len(body) != size:
                 raise HTTPException(400, "Incomplete transfer.")
             if is_text:
                 try:
@@ -316,7 +411,8 @@ class PraxisMail:
                 except UnicodeError:
                     raise HTTPException(400, "Use UTF-8 text.") from None
             self.prune()
-            if self.authenticate(request) is not peer or target not in {
+            authenticate = self.shortcut_owner if shortcut else self.authenticate
+            if authenticate(request) is not peer or target not in {
                 v["id"] for v in self.recipients(peer.id)
             }:
                 raise HTTPException(409, "Connection changed. Try again.")
@@ -361,6 +457,17 @@ class PraxisMail:
             return self.snapshot(recipient)
         if request.method != "POST":
             raise HTTPException(405, "Use POST.")
+        if peer and peer.device and route in ("share-key", "revoke-key"):
+            secret = secrets.token_urlsafe(32) if route == "share-key" else ""
+
+            def change(config):
+                device = config.find_device(peer.device)
+                if not device or not device.enabled:
+                    raise HTTPException(403, "Connect to the PC first.")
+                device.mail_share_hash = hash_secret(secret) if secret else None
+
+            self.runtime.store.mutate(change)
+            return {"key": secret}
         if pc and route == "invite":
             self.invite = f"{secrets.randbelow(100_000_000):08d}"
             self.attempts = 5

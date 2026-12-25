@@ -122,6 +122,7 @@ class Device(BaseModel):
     native_wifi_registration: bool = False
     # Separate, revocable Watch credential; never the phone's device secret.
     watch_secret_hash: str | None = None
+    mail_share_hash: str | None = None
     watch_preset_ids: list[str] = Field(default_factory=list)
     enabled: bool = True
     permissions: list[Permission] = Field(default_factory=lambda: list(DEFAULT_PERMISSIONS))

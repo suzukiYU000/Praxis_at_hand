@@ -176,9 +176,117 @@
     }
   }
 
+  // The worker passes a single draft to this window, never an instruction to send.
+  let draftFile = null;
+  let pendingShare = null;
+  function collectDraft() {
+    const id = location.hash.slice("#share-".length);
+    const errors = {
+      large: "Choose a file up to 25 MiB or a shorter message.",
+      multiple: "Share one file at a time.",
+      invalid: "Could not read the share. Choose the file again."
+    };
+    const failed = () => { pendingShare = {error: errors[id] || errors.invalid}; };
+    history.replaceState(null, "", location.pathname + location.search);
+    const worker = navigator.serviceWorker?.controller;
+    if (!worker || !/^[a-f0-9-]{36}$/.test(id)) return failed();
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => { channel.port1.close(); failed(); }, 5000);
+    channel.port1.onmessage = event => {
+      channel.port1.close();
+      clearTimeout(timer);
+      if (event.data) pendingShare = event.data;
+      else failed();
+      void refresh();
+    };
+    worker.postMessage({type: "PICK_UP_SHARE", id}, [channel.port2]);
+  }
+  function displayDraft() {
+    const draft = pendingShare;
+    pendingShare = null;
+    byId("mailTo").value = "";
+    if (!draft.error) {
+      draftFile = draft.file || null;
+      byId("mailText").value = draft.text || "";
+    }
+    reveal();
+    result(draft.error || "Choose a recipient, then tap Send.");
+  }
+
+  function installGuide() {
+    const guide = document.createElement("details");
+    guide.id = "mailSetup";
+    guide.innerHTML = [
+      '<summary>Share from Photos</summary>',
+      '<p><strong>Android</strong> · Install Praxis PC in Chrome. Share a photo to Praxis PC or Praxis, choose a recipient, then tap Send.</p>',
+      '<p><strong>iPhone</strong> · Create a shortcut named PraxisMail. Turn on Show in Share Sheet and accept images and files.</p>',
+      '<ol><li>Get Contents of URL · GET</li><li>Split Text · New Lines</li><li>Choose from List</li>',
+      '<li>Get Contents of URL · POST. Set Request Body to Form.</li></ol>',
+      '<p>Form fields · <b>to</b> (Text) = Chosen Item, <b>file</b> (File) = Shortcut Input.</p>',
+      '<p>Add the same <b>X-Praxis-Key</b> header to both requests. The key lists recipients and sends only. Keep it private.</p>',
+      '<button type="button" class="secondary-button" data-create>Create key</button>',
+      '<button type="button" class="text-button destructive" data-revoke>Revoke key</button>',
+      '<div data-secret hidden></div><p data-status role="status"></p>'
+    ].join("");
+    panel.append(guide);
+    const status = guide.querySelector("[data-status]");
+    function copyField(box, value, title, secret = false) {
+      const field = document.createElement("input");
+      field.readOnly = true;
+      field.value = value;
+      field.type = secret ? "password" : "text";
+      field.setAttribute("aria-label", title);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "text-button";
+      button.textContent = "Copy " + title;
+      button.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          status.textContent = title + " copied.";
+        } catch {
+          field.type = "text";
+          field.select();
+          status.textContent = "Select the field and copy it manually.";
+        }
+      };
+      box.append(field, button);
+    }
+    const steps = guide.querySelectorAll("li");
+    copyField(steps[0], location.origin + "/api/mail/ios/recipients", "GET URL");
+    copyField(steps[3], location.origin + "/api/mail/ios/send", "POST URL");
+    const box = guide.querySelector("[data-secret]");
+    let timer;
+    const hide = () => { clearTimeout(timer); box.replaceChildren(); box.hidden = true; };
+    panel.addEventListener("close", () => { hide(); status.textContent = ""; guide.open = false; });
+    async function changeKey(create) {
+      if (!live || !readToken()) {
+        status.textContent = "Reconnecting. Try again in a moment.";
+        void refresh();
+        return;
+      }
+      if (!confirm(create ? "Create a send-only key? This replaces this phone’s previous key." :
+        "Stop this phone’s shortcut from sending?")) return;
+      hide();
+      try {
+        const answer = await request(create ? "share-key" : "revoke-key");
+        if (!panel.open) return;
+        if (create) {
+          box.hidden = false;
+          copyField(box, answer.key, "key", true);
+          timer = setTimeout(hide, 300000);
+          box.scrollIntoView({block: "nearest"});
+        }
+        status.textContent = create ? "Copy the key now. It hides in 5 minutes or when you close PraxisMail." : "Key revoked.";
+      } catch (error) { status.textContent = error.message; }
+    }
+    guide.querySelector("[data-create]").onclick = () => changeKey(true);
+    guide.querySelector("[data-revoke]").onclick = () => changeKey(false);
+  }
+
   function updateSend() {
     if (pc) return;
-    const text = byId("mailText").value, file = byId("mailFile").files[0];
+    const text = byId("mailText").value, file = draftFile || byId("mailFile").files[0];
     const tooLarge = limits && (file ? file.size > limits.maxFile :
       new TextEncoder().encode(text).length > limits.maxText);
     byId("mailText").hidden = !!file;
@@ -204,6 +312,7 @@
       if (!select.value) select.value = "";
       recipientKey = key;
     }
+    if (pendingShare) displayDraft();
     if (state.receipt && state.receipt.id === currentDelivery) {
       byId("mailReceipt").textContent = ({
         waiting: "Waiting for the recipient…", declined: "Declined.", saved: "Saved on the PC.",
@@ -299,12 +408,13 @@
   } else {
     const text = byId("mailText"), file = byId("mailFile"), to = byId("mailTo");
     byId("attachMail").onclick = () => file.click();
-    byId("mailAttachment").querySelector("button").onclick = () => { file.value = ""; updateSend(); };
-    text.oninput = file.onchange = to.onchange = updateSend;
+    byId("mailAttachment").querySelector("button").onclick = () => { draftFile = null; file.value = ""; updateSend(); };
+    text.oninput = to.onchange = updateSend;
+    file.onchange = () => { if (file.files.length) draftFile = null; updateSend(); };
     byId("mailCompose").onsubmit = async event => {
       event.preventDefault();
       if (byId("sendMail").disabled || uploading || !readToken()) return;
-      const attachment = file.files[0], target = to.selectedOptions[0].text;
+      const attachment = draftFile || file.files[0], target = to.selectedOptions[0].text;
       const headers = {"X-Praxis-To": to.value, "Content-Type": attachment ? "application/octet-stream" : "text/plain;charset=UTF-8"};
       if (attachment) headers["X-Praxis-Name"] = encodeURIComponent(attachment.name);
       uploading = text.disabled = to.disabled = file.disabled = true;
@@ -315,6 +425,7 @@
       try {
         const reply = await request("send", {headers, body: attachment || text.value});
         currentDelivery = reply.id;
+        draftFile = null;
         file.value = text.value = "";
         byId("mailReceipt").textContent = "Waiting for the recipient…";
       } catch (error) { byId("mailReceipt").textContent = error.message; }
@@ -347,6 +458,8 @@
       };
       void refresh();
     } else {
+      installGuide();
+      if (location.hash.startsWith("#share-")) collectDraft();
       window.PraxisMail = {start(getToken) {
         active = true;
         entry.hidden = false;

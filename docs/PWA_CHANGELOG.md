@@ -2,6 +2,13 @@
 
 配布ブランチは [codex/praxis-pwa](https://github.com/suzukiYU000/Praxis_at_hand/tree/codex/praxis-pwa) です。特定の版を取得する場合は [Gitタグ一覧](https://github.com/suzukiYU000/Praxis_at_hand/tags) から `pwa-v` で始まるタグを選びます。バージョン番号はPCのセットアップ画面右上と、接続後のスマホの **Settings** 下部で確認できます。
 
+## 0.4.0 — 2026-12-25
+
+- Androidの対応環境で、写真などの共有先にインストールした **Praxis PC** を追加できるようにしました。写真を選んでから宛先を指定し、**Send** で送ります。
+- iPhoneの「ショートカット」で **PraxisMail** を共有シートに追加するための設定と送信専用キーを用意しました。ペアリング済みのスマホで **封筒 → Share from Photos** を開いてください。
+- 左右クリックは押した瞬間に始まり、指を離すと解除されます。文章は左を押したまま別の指で選択し、離してから右上の **PC名 → Copy selection** でコピーします。
+- PCの更新後はセットアップ画面を再読み込みし、スマホのPraxis PCを開き直します。右上のPC名に **Update** があれば **Update and restart** を選びます。
+
 ## 0.3.0 — 2026-12-25
 
 - **PraxisMail** を追加しました。スマホの封筒から、接続先のPCまたは同じPCに参加中の別のスマホを選び、文章かファイルを送れます。PCの **PraxisMail → Invite phone** で操作権限のないゲストを招待できます。

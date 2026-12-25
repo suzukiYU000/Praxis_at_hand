@@ -6,6 +6,8 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/setup/style.css">
 <link rel="stylesheet" href="/setup/shortcuts.css">
+<link rel="stylesheet" href="/setup/mail.css">
+<script defer src="/setup/mail.js"></script>
 <script defer src="/setup/shortcuts.js"></script>
 <script defer src="/setup/app.js"></script>
 <header>
@@ -15,6 +17,7 @@
 <main>
   <div class="titlebar">
     <h1>Set up your phone</h1>
+    <button id="mailPC" type="button" aria-haspopup="dialog" hidden>PraxisMail</button>
     <button id="editShortcuts" type="button" aria-haspopup="dialog" hidden>Edit shortcuts</button>
     <nav aria-label="Choose app" id="choice" hidden>
       <button id="pwaTab" aria-pressed="true">Web app</button>
@@ -23,6 +26,7 @@
   </div>
   <p>Connect your phone and PC to the same trusted network.</p>
   <div role="alert" id="error" hidden></div>
+  <button type="button" id="mailNotice" aria-live="polite" hidden></button>
   <div class="columns" id="webPanel">
     <section>
       <h2><span>1</span> Trust this PC</h2>
@@ -95,6 +99,26 @@
     </section>
   </div>
 </main>
+<dialog id="mailPanel" aria-labelledby="mailTitle">
+  <div class="mail-head"><h2 id="mailTitle">PraxisMail</h2><button type="button" data-close>Close</button></div>
+  <p id="mailResult" role="status"></p>
+  <div id="mailInbox"></div>
+  <p id="mailEmpty">No deliveries waiting.</p>
+  <div class="mail-invite">
+    <div class="mail-head"><strong>Mail-only phones</strong><span id="guestCount"></span></div>
+    <p>Guests can send and receive without controlling this PC.</p>
+    <div id="guestInvite" hidden>
+      <img id="guestQR" alt="Open PraxisMail on a phone" width="184" height="184">
+      <p id="guestURL"></p>
+      <strong id="guestCode"></strong>
+      <p>Scan on a trusted phone and enter this code. One use · 3 min.</p>
+    </div>
+    <div class="mail-row">
+      <button id="mailInvite" class="primary" type="button">Invite phone</button>
+      <button id="mailEnd" type="button" hidden>End guests</button>
+    </div>
+  </div>
+</dialog>
 <dialog id="largeQR" aria-labelledby="largeTitle">
   <h2 id="largeTitle">Open Praxis</h2>
   <p id="largeNote">In Praxis, tap Take QR photo and capture the whole square.</p>

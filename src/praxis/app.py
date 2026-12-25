@@ -1346,6 +1346,7 @@ def create_app(
             page = "\n".join(line for line in page.splitlines()
                              if "/static/display." not in line and 'id="displayButton"' not in line)
         if allow_pairing_code and scheme == "https":
+            page = page.replace('<body class="mobile-body">', '<body class="mobile-body" data-mail>')
             page = page.replace('id="codeForm" hidden', 'id="codeForm"')
             if not runtime.display_enabled:
                 page = page.replace('<html lang="en">', '<html lang="en" data-code-only>')

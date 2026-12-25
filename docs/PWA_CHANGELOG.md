@@ -2,6 +2,13 @@
 
 配布ブランチは [codex/praxis-pwa](https://github.com/suzukiYU000/Praxis_at_hand/tree/codex/praxis-pwa) です。特定の版を取得する場合は [Gitタグ一覧](https://github.com/suzukiYU000/Praxis_at_hand/tags) から `pwa-v` で始まるタグを選びます。バージョン番号はPCのセットアップ画面右上と、接続後のスマホの **Settings** 下部で確認できます。
 
+## 0.3.0 — 2026-12-25
+
+- **PraxisMail** を追加しました。スマホの封筒から、接続先のPCまたは同じPCに参加中の別のスマホを選び、文章かファイルを送れます。PCの **PraxisMail → Invite phone** で操作権限のないゲストを招待できます。
+- 届いたものは保存するか拒否するかを受信者が選びます。PCでは **Save & show** でダウンロード先の PraxisMail フォルダを開きます。スマホでは **Save** でブラウザに渡します。
+- トラックパッドは **Left click** と **Right click** の2ボタンになりました。左を長押ししてから指を離すと、複数回なぞって選択できます。**Copy** でコピー、**Done** で選択操作を終了します。
+- PCの更新後はセットアップ画面を再読み込みし、スマホのPraxis PCも開き直してください。右上のPC名に **Update** がある場合は **Update and restart** を選びます。
+
 ## 0.2.1 — 2026-12-22
 
 - **Settings** とショートカット編集画面の右端に、ボタンやスライダーに触れずにスクロールできる余白を設けました。

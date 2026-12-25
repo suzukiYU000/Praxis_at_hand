@@ -24,6 +24,7 @@ from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Re
 
 from praxis import __version__
 from praxis.app import PAIRING_QR_TTL_SECONDS, _qr_data_url, create_app, shortcut_request
+from praxis.mail import PraxisMail
 from praxis.network import default_ipv4_source, discover_ipv4_addresses
 from praxis.security import PairTokenManager, utc_now
 from praxis.web_assets import STATIC_DIR
@@ -50,6 +51,8 @@ FILES = {
     "/setup": Path(__file__).with_name("phone_setup.html"),
     "/setup/style.css": Path(__file__).with_name("phone_setup.css"),
     "/setup/app.js": Path(__file__).with_name("phone_setup.js"),
+    "/setup/mail.js": STATIC_DIR / "mail.js",
+    "/setup/mail.css": STATIC_DIR / "mail.css",
     "/setup/shortcuts.css": STATIC_DIR / "shortcuts.css",
     "/setup/shortcuts.js": STATIC_DIR / "shortcuts.js",
     "/setup/logo.png": STATIC_DIR / "praxis-wordmark-black.png",
@@ -174,6 +177,7 @@ class PhoneSetup:
         self.mock_input = mock_input
         self.lock = asyncio.Lock()
         self.web = None
+        self.mail = None
         self.web_stack = None
         self.web_until = 0
         self.web_host = None
@@ -248,6 +252,8 @@ class PhoneSetup:
             self.web_host = host
             self.web_until = time.monotonic() + WEB_LIFETIME if local else float("inf")
             self.web = web
+            if not local:
+                self.mail = PraxisMail(web.state.runtime, f"http://{self.local}/setup#mail")
             if self.pwa_only:
                 # The installation QR is a public URL. Only a local user can issue
                 # the short-lived pairing code. No reusable credentials in URLs.
@@ -308,6 +314,9 @@ class PhoneSetup:
 
     async def stop_web(self):
         self.clear_code()
+        if self.mail:
+            self.mail.close()
+            self.mail = None
         stack, self.web_stack = self.web_stack, None
         self.web = self.web_host = None
         self.web_until = 0
@@ -319,6 +328,8 @@ class PhoneSetup:
         while True:
             await asyncio.sleep(1)
             async with self.lock:
+                if self.mail:
+                    self.mail.prune()
                 if self.web and time.monotonic() >= self.web_until:
                     await self.stop_web()
                 if self.code and (time.monotonic() >= self.code_until or self.web.state.runtime.active_device_id):
@@ -372,8 +383,29 @@ class PhoneSetup:
             headers=HEADERS,
         )
 
+    async def mail_response(self, request, *, pc):
+        expected = f"http://{self.local}" if pc else f"https://{self.secure}"
+        origin = request.headers.get("origin")
+        if (request.method != "GET" or origin) and origin != expected:
+            return Response(status_code=403, headers=HEADERS)
+        if not self.mail:
+            return JSONResponse({"detail": "Start Web first."}, 409, headers=HEADERS)
+        try:
+            result = await self.mail.handle(request, pc=pc)
+        except HTTPException as error:
+            return JSONResponse({"detail": error.detail}, error.status_code, headers=HEADERS)
+        if isinstance(result, Response):
+            result.headers.update(HEADERS)
+            return result
+        if pc and "code" in result:
+            result["url"] = f"https://{self.secure}/static/mail.html"
+            result["qr"] = _qr_data_url(result["url"])
+        return JSONResponse(result, headers=HEADERS)
+
     async def control(self, request):
         path = request.url.path
+        if path.startswith("/setup/mail/"):
+            return await self.mail_response(request, pc=True)
         if path == "/setup/shortcuts" and request.method in {"GET", "PUT"}:
             origin = request.headers.get("origin")
             if (request.method == "PUT" or origin) and origin != f"http://{self.local}":
@@ -485,6 +517,9 @@ class PhoneSetup:
         ):
             if secure and http and path == "/api/pair-code":
                 response = await self.exchange_code(req)
+                return await response(scope, receive, send)
+            if secure and http and path.startswith("/api/mail/"):
+                response = await self.mail_response(req, pc=False)
                 return await response(scope, receive, send)
             if secure and path == "/pair":
                 self.web_reached = True

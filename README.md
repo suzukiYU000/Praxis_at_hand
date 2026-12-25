@@ -2,7 +2,7 @@
 
 スマホをPCのトラックパッドやキーボードとして使えるPWAです。利用する人が自分のPCで起動し、スマホのホーム画面に追加します。APKやUSB接続は不要です。
 
-**プレビュー版 v0.2.1**　[変更履歴](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_CHANGELOG.md)　Ubuntu 24.04（X11）で操作を確認しています。Windows、iPhoneのSafari、AndroidのChromeは[対応OSと検証範囲](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_SUPPORT.md)をご確認ください。画面配信とファイル転送は無効です。
+**プレビュー版 v0.3.0**　[変更履歴](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_CHANGELOG.md)　Ubuntu 24.04（X11）で操作を確認しています。Windows、iPhoneのSafari、AndroidのChromeは[対応OSと検証範囲](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_SUPPORT.md)をご確認ください。文章やファイルはPraxisMailで送れます。画面配信と従来の共有フォルダ機能は無効です。
 
 **配布用GitHub URL**
 
@@ -87,13 +87,25 @@ PCとスマホを同じ信頼できるLANか自分のテザリングにつなぎ
 1. PCの **Open Praxis** のQRを標準カメラで読み取ります。読み取れない場合は、その下の `https://…/static/add.html` を直接入力します。証明書の警告が出たら先に進まないでください。
 2. [iPhoneのSafari](https://support.apple.com/ja-jp/guide/iphone/iphea86e5236/ios) は「共有 → ホーム画面に追加」、[AndroidのChrome](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid&hl=ja) は「メニュー → ホーム画面に追加」を選びます。
 3. ブラウザのタブを閉じ、ホーム画面の **Praxis PC** を開きます。PCで **Show code** を押して、スマホに8桁を入力します。インストール用QRに操作権限は含まれません。コードは3分で期限切れになり、1回の成功または5回の失敗で無効になります。
-4. 最初にカーソルが動くかを確認してください。長い文章は **Select** で範囲を選び、**Copy** でPCのクリップボードにコピーできます。ペアリングしたスマホにはマウス・キーボード操作、ショートカット実行、クリップボードの読み書きが許可されます。自分の端末だけを登録してください。
+4. 最初にカーソルが動くかを確認してください。ペアリングしたスマホにはマウス・キーボード操作、ショートカット実行、クリップボードの読み書きが許可されます。自分の端末だけを登録してください。送受信だけのスマホは下の **Invite phone** で招待できます。
 
 ## スマホで操作する
 
 右上のPC名をタップすると **Settings** が開きます。設定画面やショートカット編集画面では、右端の余白を上下になぞると、値を変えずにスクロールできます。PCの更新後に **Update** が表示されたら、**Update → Update and restart** でスマホ側も更新します。
 
-**Trackpad → Rotate 90°** を押すと、カーソルの移動方向と **Click / Select / Copy** などのボタンが一緒に回ります。全画面を閉じるには **Hold to exit** を1秒間長押しします。
+**Left click** と **Right click** で左右のクリックができます。文章を選ぶときは先頭にカーソルを置いて **Left click** を約0.6秒長押しします。**Done** に変わったら指を離し、パッドを何度かなぞって範囲を広げます。**Copy** でPCのクリップボードにコピー、**Done** で選択操作を終了します。無操作が30秒続くと押しっぱなしを解除します。
+
+**Trackpad → Rotate 90°** で移動方向とボタンが一緒に回ります。全画面を閉じるには **Hold to exit** を1秒間長押しします。
+
+## PraxisMailで送る
+
+1. PCとスマホを同じ信頼できるLANにつなぎます。自分のPC宛てなら、接続済みスマホの右上の封筒を押して手順3へ進みます。
+2. 別のスマホを追加する場合は、その端末でも上の手順でPCの証明書を確認・登録してください。PCのセットアップ画面で **PraxisMail → Invite phone** を押します。招待するスマホで表示されたQRを開き、名前とメール用の8桁を入力して **Join** を押します。接続画面の **Join PraxisMail only** からも参加できます。コードは1回限り、3分間有効で5回間違えると失効します。PCの操作権限は付きません。
+3. 送信側の **To** からPCまたは参加中のスマホを選択します。同名のスマホは受信側の **You** に表示される末尾4文字と照合します。文章を入力するか **Choose file** で1ファイルを選んで **Send** を押します。文章はUTF-8で64 KiB、ファイルは25 MiBまでです。
+4. PCにはセットアップ画面と対応OSの通知で届きます。通知か **PraxisMail** を開いて、差出人と内容を確認してください。**Save & show** でダウンロード先の **PraxisMail** フォルダに保存し、フォルダを開きます。文章はテキストファイルになります。同名ファイルは上書きしません。不要なら **Decline** を選びます。
+5. スマホはPraxisを前面に開いたまま受け取ります。アプリ内の通知から **Save** を押し、ブラウザまたは「ファイル」のダウンロード先を確認します。自動でフォルダは開きません。保存画面が出ない場合は1分以内に **Download again** を押してください。対応端末では **Share…** で保存先を選ぶこともできます。
+
+スマホ間の転送もこのPCを経由し、内容はPCで読み取れます。参加者には表示名と識別子が見えます。知っている相手だけを招待してください。未承認のデータはPCのメモリで最長10分間保持し、拒否・退出・サービス停止でも破棄します。ゲストは最大8台で、10分間通信がない場合か参加から1時間後に退出します。PCの **End guests** で全ゲストを切断できます。送信者・受信者ともに保存が終わるまで画面を開いてください。
 
 ## ショートカットを編集する
 

@@ -1004,7 +1004,7 @@ function renderButton(component, preset) {
   return button;
 }
 
-function attachIntentionalTap(button, callback, { onTouchRelease = false } = {}) {
+function attachIntentionalTap(button, callback, { onTouchRelease = false, onHold = null } = {}) {
   const rejectAfterMs = 600;
   const maxTravelPx = 10;
   let contact = null;
@@ -1032,8 +1032,10 @@ function attachIntentionalTap(button, callback, { onTouchRelease = false } = {})
   };
 
   button.addEventListener("pointerdown", (event) => {
-    if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+    if (event.pointerType !== "touch" && event.pointerType !== "pen" &&
+        !(onHold && event.pointerType === "mouse" && event.button === 0)) return;
     if (onTouchRelease && !event.isPrimary) return;
+    if (onHold) button.setPointerCapture?.(event.pointerId);
     const nextContact = {
       pointerId: event.pointerId,
       startedAt: performance.now(),
@@ -1046,6 +1048,10 @@ function attachIntentionalTap(button, callback, { onTouchRelease = false } = {})
     nextContact.timer = setTimeout(() => {
       if (contact !== nextContact) return;
       nextContact.rejected = true;
+      if (onHold) {
+        if (!contact.moved && button.isConnected !== false && !document.hidden) onHold();
+        return;
+      }
       mobileHaptics.trigger("selection");
       button.classList.add("tap-rejected");
       setTimeout(() => button.classList.remove("tap-rejected"), 320);
@@ -1060,6 +1066,7 @@ function attachIntentionalTap(button, callback, { onTouchRelease = false } = {})
   });
   button.addEventListener("pointerup", (event) => finish(event));
   button.addEventListener("pointercancel", (event) => finish(event, true));
+  if (onHold) button.addEventListener("lostpointercapture", (event) => finish(event, true));
   button.addEventListener("contextmenu", (event) => event.preventDefault());
   button.addEventListener("click", (event) => {
     // Keyboard and assistive technology clicks have no preceding touch.
@@ -1073,6 +1080,13 @@ function attachIntentionalTap(button, callback, { onTouchRelease = false } = {})
     }
     callback();
   });
+  return () => {
+    if (contact) {
+      clearTimeout(contact.timer);
+      contact = null;
+      suppressClickUntil = performance.now() + 800;
+    }
+  };
 }
 
 function attachLongPress(button, callback) {
@@ -1184,12 +1198,11 @@ function renderTouchpad(component) {
         <img src="/static/praxis-trackpad-mark.png?v=2" alt="" draggable="false">
       </div>
       <div class="touchpad-hint" aria-hidden="true">
-        <span>Two fingers to scroll</span><span class="selection-hint">Lift and swipe again to extend</span>
+        <span>Hold Left click to select</span><span class="selection-hint">Lift and swipe again to extend</span>
       </div>
       <div class="trackpad-actions" role="group" aria-label="Mouse and text selection">
-        <button type="button" data-trackpad-click aria-label="Click left mouse button">Click</button>
-        <button type="button" data-trackpad-select data-haptic="off" aria-pressed="false">Select</button>
-        ${state.bootstrap.server.copy_selection ? '<button type="button" data-trackpad-copy aria-label="Copy selection on PC">Copy</button>' : ''}
+        <button type="button" data-trackpad-left data-haptic="off" aria-label="Left click. Hold to select" aria-pressed="false">Left click</button>
+        <button type="button" data-trackpad-right data-haptic="off">Right click</button>
       </div>
     </div>`;
   const rotationOutput = card.querySelector("[data-trackpad-rotation]");
@@ -1259,9 +1272,9 @@ function attachTouchpad(element, config, getRotation = () => 0) {
   let moved = 0;
   let dragTimer = null;
   let dragging = false;
-  const clickButton = element.querySelector("[data-trackpad-click]");
-  const selectButton = element.querySelector("[data-trackpad-select]");
-  const copyButton = element.querySelector("[data-trackpad-copy]");
+  const leftButton = element.querySelector("[data-trackpad-left]");
+  const rightButton = element.querySelector("[data-trackpad-right]");
+  const canCopy = Boolean(state.bootstrap?.server?.copy_selection);
   let selection = null;
   let selectionTimer = null;
   let lastCenter = null;
@@ -1455,31 +1468,24 @@ function attachTouchpad(element, config, getRotation = () => 0) {
       selection.abort();
       selection = null;
       element.classList.remove("selecting");
-      clickButton.disabled = false;
-      selectButton.textContent = "Select";
-      selectButton.setAttribute("aria-pressed", "false");
+      leftButton.textContent = "Left click";
+      leftButton.setAttribute("aria-label", "Left click. Hold to select");
+      leftButton.setAttribute("aria-pressed", "false");
+      rightButton.textContent = "Right click";
+      rightButton.disabled = false;
     }
     if (dragging && state.ws?.readyState === WebSocket.OPEN) send({ type: "pointer_up", button: "left" });
     dragging = false;
     element.classList.remove("dragging");
   };
-  // Only an explicit Select keeps the PC button down between swipes. A regular
+  // Only a hold on Left click keeps the PC button down between swipes. A regular
   // long press still releases as soon as the finger leaves the pad.
   const scheduleSelectionRelease = () => {
     clearTimeout(selectionTimer);
     selectionTimer = setTimeout(cancelGesture, 30000);
   };
-  const attachControl = (button, callback) => attachIntentionalTap(button, callback, { onTouchRelease: true });
-  attachControl(clickButton, () => {
-    if (!pointers.size && !dragging) send({ type: "pointer_click", button: "left" });
-  });
-  attachControl(selectButton, () => {
-    if (selection) {
-      cancelGesture();
-      mobileHaptics.trigger("selection");
-      return;
-    }
-    if (pointers.size || !send({ type: "pointer_down", button: "left" })) return;
+  const startSelection = () => {
+    if (dragging || pointers.size || !send({ type: "pointer_down", button: "left" })) return;
     dragging = true;
     selection = new AbortController();
     const options = { signal: selection.signal };
@@ -1495,17 +1501,31 @@ function attachTouchpad(element, config, getRotation = () => 0) {
     window.addEventListener("pagehide", cancelGesture, { ...options, capture: true });
     state.ws.addEventListener("close", cancelGesture, options);
     scheduleSelectionRelease();
-    clickButton.disabled = true;
-    selectButton.textContent = "Done";
-    selectButton.setAttribute("aria-pressed", "true");
+    leftButton.textContent = "Done";
+    leftButton.setAttribute("aria-label", "Done");
+    leftButton.setAttribute("aria-pressed", "true");
+    if (canCopy) rightButton.textContent = "Copy";
+    else rightButton.disabled = true;
     element.classList.add("selecting", "dragging");
     mobileHaptics.trigger("selection");
+  };
+  const cancelLeft = attachIntentionalTap(leftButton, () => {
+    if (selection) cancelGesture();
+    else if (!pointers.size && !dragging) send({ type: "pointer_click", button: "left" });
+  }, { onTouchRelease: true, onHold: startSelection });
+  leftButton.addEventListener("keydown", event => {
+    if (event.shiftKey && event.key === "Enter") {
+      event.preventDefault();
+      startSelection();
+    }
   });
-  if (copyButton) attachControl(copyButton, () => {
+  const cancelRight = attachIntentionalTap(rightButton, () => {
     if (pointers.size) return;
-    cancelGesture();
-    send({ type: "copy_selection", request_id: uid("copy") });
-  });
+    if (selection && canCopy) {
+      cancelGesture();
+      send({ type: "copy_selection", request_id: uid("copy") });
+    } else if (!dragging) send({ type: "pointer_click", button: "right" });
+  }, { onTouchRelease: true });
 
   interactionTarget.addEventListener("pointerdown", (event) => {
     // Toolbar taps belong to their buttons, including the iOS haptic switch
@@ -1631,6 +1651,8 @@ function attachTouchpad(element, config, getRotation = () => 0) {
   interactionTarget.addEventListener("pointercancel", interrupted);
   interactionTarget.addEventListener("lostpointercapture", interrupted);
   function cancelGesture() {
+    cancelLeft();
+    cancelRight();
     for (const pointerId of [...pointers.keys()]) end({ pointerId }, false);
     releaseDrag();
   }
@@ -2745,7 +2767,10 @@ addEventListener("pagehide", () => {
   state.ws?.close(1000, "pagehide");
 });
 
-if (!publicSite) initialize();
+if (!publicSite) {
+  globalThis.PraxisMail?.start(() => state.ws?.readyState === WebSocket.OPEN ? state.sessionToken : null);
+  initialize();
+}
 
 // Keep the authenticated origin stable; Tailscale handles changes of physical route.
 // Never send stored credentials to other discovered IP addresses.

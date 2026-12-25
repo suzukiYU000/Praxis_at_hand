@@ -1,0 +1,236 @@
+"""PraxisMail end-to-end routes, using a temporary PC and simulated devices."""
+
+import ipaddress
+import time
+from urllib.parse import quote
+
+import pytest
+from fastapi.testclient import TestClient
+
+from praxis import mail
+from scripts.phone_setup import PhoneSetup
+
+PC = "http://127.0.0.1:8875"
+PHONE = "https://192.168.1.10:8880"
+LOCAL = {"Origin": PC}
+LAN = {"Origin": PHONE}
+API = "/api/mail/"
+SETUP = "/setup/mail/"
+
+
+@pytest.fixture
+def room(tmp_path, monkeypatch):
+    monkeypatch.setattr("praxis.capabilities._tkinter_clipboard_available", lambda: False)
+    monkeypatch.setattr(mail, "user_downloads_path", lambda: tmp_path / "downloads")
+    opened = []
+    monkeypatch.setattr(mail, "open_path", opened.append)
+    setup = PhoneSetup(
+        ipaddress.IPv4Interface("192.168.1.10/24"),
+        8875,
+        https_port=8880,
+        pwa_only=True,
+        directory=tmp_path,
+        mock_input=True,
+        certificate=b"mock",
+    )
+    with TestClient(setup, base_url=PC, client=("127.0.0.1", 42000)) as pc:
+        phone = TestClient(setup, base_url=PHONE, client=("192.168.1.11", 42001))
+        pc.post("/setup/start", headers=LOCAL)
+        try:
+            yield setup, pc, phone, opened
+        finally:
+            phone.close()
+
+
+def join(pc, phone, name="Guest"):
+    invite = pc.post(SETUP + "invite", headers=LOCAL).json()
+    assert invite["url"] == PHONE + "/static/mail.html"
+    headers = {**LAN, "X-Praxis-Code": invite["code"], "X-Praxis-Name": quote(name)}
+    response = phone.post(API + "join", headers=headers)
+    assert response.status_code == 200
+    assert phone.post(API + "join", headers=headers).status_code == 410
+    return {**LAN, "Authorization": "Bearer " + response.json()["token"]}
+
+
+def send(phone, sender, recipient="pc", content=b"Hello", name=None):
+    headers = {**sender, "X-Praxis-To": recipient, "Content-Type": "text/plain"}
+    if name:
+        headers.update({"X-Praxis-Name": quote(name), "Content-Type": "application/octet-stream"})
+    return phone.post(API + "send", headers=headers, content=content)
+
+
+def test_inbox_is_local_and_never_saves_until_confirmed(room, tmp_path):
+    setup, pc, phone, opened = room
+    guest = join(pc, phone, "友人")
+    note = "こんにちは\n<no markup>"
+    response = send(phone, guest, content=note.encode())
+    assert response.status_code == 200
+    key = response.json()["id"]
+    folder = tmp_path / "downloads/PraxisMail"
+    assert not opened and not folder.exists()
+    assert phone.get(SETUP + "state", headers=guest).status_code == 404
+    assert pc.get(SETUP + "state", headers=LAN).status_code == 403
+    assert phone.post(API + "save/" + key, headers=guest).status_code == 404
+    assert pc.post(SETUP + "save/" + key).status_code == 403
+    inbox = pc.get(SETUP + "state").json()["items"]
+    assert inbox[0]["from"].startswith("友人") and inbox[0]["preview"] == note
+    assert not folder.exists()
+    result = pc.post(SETUP + "save/" + key, headers=LOCAL).json()
+    assert opened == [folder] and result["opened"]
+    assert next(folder.glob("*.txt")).read_bytes() == note.encode()
+    assert pc.post(SETUP + "save/" + key, headers=LOCAL).status_code == 404
+    answer = phone.get(API + "state", headers=guest).json()
+    assert answer["receipt"]["status"] == "saved" and str(tmp_path) not in str(answer)
+    assert not setup.mail.inbox
+
+
+def test_two_phones_while_control_active_and_guests_have_no_pc_access(room):
+    setup, pc, phone, opened = room
+    code = pc.post("/setup/code", headers=LOCAL).json()["webCode"]
+    token = phone.post("/api/pair-code", content=code, headers=LAN).json()
+    registration = phone.post("/api/pair", json=token).json()
+    session = registration["session_token"]
+    controller = {**LAN, "Authorization": "Bearer " + session}
+    assert phone.get(API + "state", headers=controller).status_code == 403
+    with phone.websocket_connect(f"wss://192.168.1.10:8880/ws/mobile?session={session}") as ws:
+        assert ws.receive_json()["type"] == "bootstrap"
+        guest, other = join(pc, phone), join(pc, phone)
+        assert phone.get("/api/mobile/bootstrap", headers=guest).status_code == 401
+        assert phone.get("/api/mobile/files", headers=guest).status_code == 404
+        assert phone.post(API + "invite", headers=guest).status_code == 404
+        state = phone.get(API + "state", headers=controller).json()
+        assert len(state["recipients"]) == 3
+        first, second = state["recipients"][1:]
+        assert first["label"] != second["label"]
+        assert send(phone, guest, first["id"]).status_code == 409
+        blob = b"\xff\0\nabc"
+        sent = send(phone, controller, first["id"], blob, "写真.png")
+        key = sent.json()["id"]
+        assert pc.get(SETUP + "state").json()["items"] == []
+        assert pc.post(SETUP + "save/" + key, headers=LOCAL).status_code == 404
+        assert phone.get(API + "state", headers=other).json()["items"] == []
+        assert phone.post(API + "save/" + key, headers=other).status_code == 404
+        assert phone.post(API + "decline/" + key, headers=controller).status_code == 404
+        inbox = phone.get(API + "state", headers=guest).json()
+        assert inbox["items"][0]["name"] == "写真.png"
+        download = phone.post(API + "save/" + key, headers=guest)
+        assert download.content == blob and "no-store" in download.headers["cache-control"]
+        assert download.headers["content-disposition"] == "attachment"
+        assert phone.post(API + "save/" + key, headers=guest).status_code == 404
+        selected = next(r for r in inbox["recipients"] if r["label"] == state["me"])
+        back = send(phone, guest, selected["id"]).json()["id"]
+        assert phone.post(API + "decline/" + back, headers=controller).status_code == 200
+        assert phone.get(API + "state", headers=guest).json()["receipt"]["status"] == "declined"
+        assert not opened
+        assert pc.post(SETUP + "end", headers=LOCAL).status_code == 200
+        assert phone.get(API + "state", headers=guest).status_code == 401
+        assert len(phone.get(API + "state", headers=controller).json()["recipients"]) == 1
+        ws.send_json({"type": "heartbeat"})
+        assert ws.receive_json()["type"] == "heartbeat"
+
+
+def test_mail_limits_origin_invites_expiry_and_disconnect(room, tmp_path, monkeypatch):
+    setup, pc, phone, opened = room
+    assert phone.get(API + "state").status_code == 401
+    assert pc.post(SETUP + "invite", headers=LAN).status_code == 403
+    invite = pc.post(SETUP + "invite", headers=LOCAL).json()
+    wrong = f"{(int(invite['code']) + 1) % 100000000:08}"
+    for _ in range(5):
+        assert (
+            phone.post(
+                API + "join", headers={**LAN, "X-Praxis-Code": wrong, "X-Praxis-Name": "x"}
+            ).status_code
+            == 401
+        )
+    assert (
+        phone.post(
+            API + "join", headers={**LAN, "X-Praxis-Code": invite["code"], "X-Praxis-Name": "x"}
+        ).status_code
+        == 410
+    )
+    a, b = join(pc, phone), join(pc, phone)
+    assert send(phone, {**a, **LOCAL}).status_code == 403
+    assert send(phone, a, content=b"").status_code == 400
+    assert send(phone, a, content=b"a" * (mail.MAX_TEXT + 1)).status_code == 413
+    monkeypatch.setattr(mail, "MAX_FILE", 3)
+    assert send(phone, a, name="x.zip").status_code == 413
+    monkeypatch.setattr(mail, "MAX_PENDING", 5)
+    key = send(phone, a).json()["id"]
+    assert send(phone, b).status_code == 429
+    setup.mail.inbox[key].expires = time.monotonic() - 1
+    assert pc.post(SETUP + "save/" + key, headers=LOCAL).status_code == 404
+    assert phone.get(API + "state", headers=a).json()["receipt"]["status"] == "expired"
+    target = phone.get(API + "state", headers=b).json()["recipients"][-1]["id"]
+    setup.mail.members[target].seen -= mail.PRESENCE + 1
+    assert send(phone, b, target).status_code == 409
+    assert phone.post(API + "leave", headers=a).status_code == 200
+    assert phone.get(API + "state", headers=a).status_code == 401
+    assert send(phone, b).is_success
+    box = setup.mail
+    pc.post("/setup/stop", headers=LOCAL)
+    assert box.closed and not box.inbox and not box.guests
+    assert not opened and not (tmp_path / "downloads").exists()
+
+
+def test_pc_safe_names_no_overwrite_and_retry(room, tmp_path, monkeypatch):
+    setup, pc, phone, opened = room
+    guest = join(pc, phone)
+    assert mail.filename("CON.txt") == "_CON.txt"
+    key = send(phone, guest, name="../folder\\report.pdf").json()["id"]
+    name = setup.mail.inbox[key].name
+    assert "/" not in name and "\\" not in name
+    directory = tmp_path / "downloads/PraxisMail"
+    directory.mkdir(parents=True)
+    (directory / name).write_bytes(b"keep")
+    with monkeypatch.context() as scoped:
+
+        def failed(*args):
+            raise OSError("Disk full")
+
+        scoped.setattr(mail, "save_to_downloads", failed)
+        assert pc.post(SETUP + "save/" + key, headers=LOCAL).status_code == 500
+        assert key in setup.mail.inbox and not opened
+    assert pc.post(SETUP + "save/" + key, headers=LOCAL).is_success
+    assert (directory / name).read_bytes() == b"keep"
+    assert next(directory.glob("* (1).pdf")).read_bytes() == b"Hello"
+    assert opened == [directory]
+
+
+def test_short_burst_keeps_latest_receipt_and_limits_spam(room):
+    setup, pc, phone, opened = room
+    guest = join(pc, phone)
+    ids = [send(phone, guest).json()["id"] for _ in range(6)]
+    assert send(phone, guest).status_code == 429
+    assert pc.post(SETUP + "decline/" + ids[0], headers=LOCAL).is_success
+    latest = phone.get(API + "state", headers=guest).json()["receipt"]
+    assert latest == {"id": ids[-1], "status": "waiting"}
+
+
+def test_desktop_notification_opens_only_the_review_page(monkeypatch):
+    from types import SimpleNamespace
+
+    if mail.os.name != "nt":
+
+        def notify(command, **kwargs):
+            assert command[0] == "notify-send" and "review=Review" in command
+            return SimpleNamespace(stdout=b"review\n")
+
+        monkeypatch.setattr(mail.subprocess, "run", notify)
+    else:
+        import ctypes
+
+        monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", lambda *args: 6)
+    opened = []
+    monkeypatch.setattr(mail.webbrowser, "open", opened.append)
+    mail.notify_pc(PC + "/setup#mail")
+    assert opened == [PC + "/setup#mail"]
+
+
+def test_save_succeeds_when_file_manager_unavailable(room, monkeypatch, tmp_path):
+    def unavailable(directory):
+        raise mail.PathOpenUnavailableError("offline")
+
+    monkeypatch.setattr(mail, "open_path", unavailable)
+    answer = mail.save_to_downloads("メモ.txt", b"ok")
+    assert not answer["opened"]
+    assert (tmp_path / "downloads/PraxisMail/メモ.txt").read_bytes() == b"ok"

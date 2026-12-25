@@ -163,7 +163,7 @@ html, .mobile-body { height: 100%; overflow: hidden; }
   .trackpad-toolbar { top: 5px; gap: 4px; }
   .trackpad-toolbar button { font-size: .7rem; padding-inline: 4px; }
   .trackpad-actions { padding: 1px; }
-  .trackpad-actions button { font-size: .76rem; padding-inline: 0; }
+  .trackpad-actions button { font-size: .72rem; padding-inline: 0; }
   .touchpad-hint { display: none; }
 }
 .mobile-body:has(.touchpad.maximized) .toast { bottom: calc(110px + env(safe-area-inset-bottom)); }

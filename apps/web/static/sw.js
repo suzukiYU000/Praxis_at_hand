@@ -1,4 +1,4 @@
-const CACHE = "praxis-shell-v40";
+const CACHE = "praxis-shell-v41";
 // Only public, versioned application files. Never cache pairing URLs, API
 // responses, credentials, screen frames, or user files.
 const ASSETS = [
@@ -10,7 +10,8 @@ const ASSETS = [
   "/static/icons/expand.svg",
   "/static/icons/chevron-down.svg",
   "/static/appearance.js?v=1", "/static/fonts/PraxisSans-Medium.ttf",
-  "/static/fonts/PraxisSans-Bold.ttf", "/static/base.css?v=8", "/static/mobile.css?v=34", "/static/mobile.js?v=68",
+  "/static/fonts/PraxisSans-Bold.ttf", "/static/base.css?v=8", "/static/mobile.css?v=35", "/static/mobile.js?v=69",
+  "/static/mail.js?v=1", "/static/mail.css?v=1",
   "/static/shortcuts.css?v=1", "/static/shortcuts.js?v=1",
   "/static/boot.js?v=13", "/static/haptics.js?v=16", "/static/pwa.js?v=7",
   "/static/icon-192.png?v=2", "/static/icon-512.png", "/static/favicon.ico?v=2",
@@ -34,7 +35,7 @@ const ASSETS = [
   "/static/icons/volume-1.svg",
   "/static/icons/volume-2.svg",
   "/static/icons/volume-x.svg",
-  "/static/praxis-trackpad-mark.png?v=2", "/static/offline.html?v=9", "/static/offline.js?v=3"
+  "/static/praxis-trackpad-mark.png?v=2", "/static/offline.html?v=10", "/static/offline.js?v=3"
 ];
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS)));
@@ -54,7 +55,7 @@ self.addEventListener("fetch", (event) => {
   if (event.request.mode === "navigate" && url.pathname === "/mobile" && !url.search) {
     // The shell never stores the mobile page. Retry an unreachable launch from
     // the document itself so it can recover independently of this worker.
-    const recovery = () => caches.match("/static/offline.html?v=9");
+    const recovery = () => caches.match("/static/offline.html?v=10");
     event.respondWith(fetch(event.request, { cache: "no-store" }).then(
       (response) => response.status >= 500 ? recovery() : response,
       recovery

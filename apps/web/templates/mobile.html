@@ -14,8 +14,9 @@
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=2">
   <script src="/static/appearance.js?v=1"></script>
   <link rel="stylesheet" href="/static/base.css?v=8">
-  <link rel="stylesheet" href="/static/mobile.css?v=34">
+  <link rel="stylesheet" href="/static/mobile.css?v=35">
   <link rel="stylesheet" href="/static/shortcuts.css?v=1">
+  <link rel="stylesheet" href="/static/mail.css?v=1">
   <link rel="stylesheet" href="/static/display.css?v=2">
 </head>
 <body class="mobile-body">
@@ -28,6 +29,11 @@
         </picture>
       </div>
       <h1 class="sr-only" id="workspaceTitle">Loading…</h1>
+      <button id="mailButton" type="button" aria-label="PraxisMail" aria-haspopup="dialog" hidden>
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="4.5" width="20" height="15" rx="3"/><path d="M3 6.5 12 13l9-6.5"/>
+        </svg>
+      </button>
       <button id="profileButton" class="pc-menu" type="button" aria-haspopup="dialog" aria-label="PC and settings">
         <img class="system-symbol" src="/static/icons/monitor.svg" alt="">
         <span id="connectionDot" class="connection-dot" aria-hidden="true"></span>
@@ -72,6 +78,7 @@
         </details>
       </div>
       <button id="forgetButton" class="text-button destructive" type="button" hidden>Forget this PC</button>
+      <a id="mailOnly" href="/static/mail.html" hidden>Join PraxisMail only</a>
     </div>
   </section>
 
@@ -154,7 +161,8 @@
   <script src="/static/haptics.js?v=16"></script>
   <script defer src="/static/display.js?v=8"></script>
   <script defer src="/static/shortcuts.js?v=1"></script>
-  <script defer src="/static/mobile.js?v=68"></script>
+  <script defer src="/static/mail.js?v=1"></script>
+  <script defer src="/static/mobile.js?v=69"></script>
   <script defer src="/static/pwa.js?v=7"></script>
 </body>
 </html>

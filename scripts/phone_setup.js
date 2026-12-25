@@ -16,6 +16,7 @@ function showQR(id, src) {
 }
 const duration = seconds => seconds >= 60 ? Math.ceil(seconds / 60) + " min" : seconds + " s";
 function render(s) {
+  window.PraxisMail?.pc(s.web === "wifi");
   codeOnly = s.pwaOnly;
   byId("host").textContent = "v" + s.version + "  ·  " + s.address;
   byId("editShortcuts").hidden = !s.web || !byId("apkPanel").hidden;
@@ -124,6 +125,7 @@ async function update(action) {
     render(await res.json());
     byId("error").hidden = true;
   } catch {
+    window.PraxisMail?.pc(false);
     showQR("apkQR", null);
     showQR("certQR", null);
     showQR("webQR", null);

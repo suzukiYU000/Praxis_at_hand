@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>PraxisMail</title>
+  <link rel="icon" href="/static/favicon.ico?v=2">
+  <script src="/static/appearance.js?v=1"></script>
+  <link rel="stylesheet" href="/static/base.css?v=8">
+  <link rel="stylesheet" href="/static/mail.css?v=1">
+  <script defer src="/static/mail.js?v=1"></script>
+</head>
+<body class="mail-guest">
+  <main>
+    <form id="mailJoin">
+      <h1>PraxisMail</h1>
+      <p>On the PC, open PraxisMail and choose Invite phone.</p>
+      <label>Display name<input id="guestName" class="field-control" maxlength="32" required autocomplete="nickname" placeholder="Your name"></label>
+      <label>Mail code<input id="joinDigits" class="field-control" inputmode="numeric" autocomplete="one-time-code" maxlength="8" pattern="[0-9]{8}" required placeholder="8 digits"></label>
+      <p id="guestError" role="alert"></p>
+      <button class="primary-button" type="submit">Join</button>
+      <p class="fine-print">Mail only · No PC control</p>
+    </form>
+  </main>
+</body>
+</html>

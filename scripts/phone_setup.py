@@ -43,7 +43,7 @@ IPHONE_FILES = {
     "/iphone.js": ("iphone.js", "text/javascript"),
     "/PraxisMail.shortcut": ("PraxisMail.shortcut", "application/octet-stream"),
 }
-SHORTCUT_SHA256 = "aabd4e5b4b180cc2ec224005764bc4f02e0273936c1b06a28b030788c61c7b7f"
+SHORTCUT_SHA256 = "418a3a0837eea57cdb8f8299e5d170ec52c54a50a59d9875e7fd05eafc302360"
 HEADERS = {
     "Cache-Control": "private, no-store",
     "X-Content-Type-Options": "nosniff",
@@ -400,9 +400,15 @@ class PhoneSetup:
         if not self.mail:
             return JSONResponse({"detail": "Start Web first."}, 409, headers=HEADERS)
         try:
-            result = await self.mail.shortcut(request) if ios else await self.mail.handle(request, pc=pc)
+            if ios:
+                result = await self.mail.shortcut(request)
+            else:
+                result = await self.mail.handle(request, pc=pc)
         except HTTPException as error:
-            return JSONResponse({"detail": error.detail}, error.status_code, headers=HEADERS)
+            detail = {"detail": error.detail}
+            if request.url.path == "/api/mail/ios/contacts":
+                detail["recipients"] = []
+            return JSONResponse(detail, error.status_code, headers=HEADERS)
         if isinstance(result, Response):
             result.headers.update(HEADERS)
             return result

@@ -21,7 +21,7 @@ from platformdirs import user_downloads_path
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect, Request
-from starlette.responses import PlainTextResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from .platform_paths import PathOpenUnavailableError, open_path
 from .security import hash_secret, verify_secret
@@ -196,6 +196,9 @@ class PraxisMail:
         self.receipts: dict[str, dict] = {}
         self.iphone_ticket = ""
         self.iphone_until = 0.0
+        # An issued key is not evidence that the shortcut saved or used it.
+        # Keep only the last step, never request data, in this process.
+        self.iphone_status = "waiting"
         # This sender never appears in the recipient list or guest sessions.
         self.iphone_sender = Member("iphone-shortcut", "iPhone · Shortcut", 0)
         self.invite = ""
@@ -317,6 +320,7 @@ class PraxisMail:
                 "inviting": bool(self.invite),
                 "iphonePending": bool(self.iphone_ticket),
                 "iphoneLinked": bool(self.runtime.store.config.mail_iphone_hash),
+                "iphoneStatus": self.iphone_status,
             }
         return {
             "items": items,
@@ -329,6 +333,7 @@ class PraxisMail:
 
     def set_iphone_key(self, key: str):
         self.iphone_ticket = ""
+        self.iphone_status = "waiting"
         self.runtime.store.mutate(
             lambda config: setattr(config, "mail_iphone_hash", hash_secret(key) if key else None)
         )
@@ -375,13 +380,34 @@ class PraxisMail:
 
     async def shortcut(self, request: Request):
         self.prune()
-        peer = self.shortcut_owner(request)
-        if request.method == "GET" and request.url.path == "/api/mail/ios/recipients":
-            return PlainTextResponse("\n".join(self.shortcut_targets(peer)))
-        if request.method == "POST" and request.url.path == "/api/mail/ios/send":
+        path = request.url.path
+        listing = request.method == "GET" and path in (
+            "/api/mail/ios/recipients", "/api/mail/ios/contacts"
+        )
+        if not listing and not (request.method == "POST" and path == "/api/mail/ios/send"):
+            raise HTTPException(404, "Unsupported shortcut action.")
+        try:
+            peer = self.shortcut_owner(request)
+        except HTTPException:
+            self.iphone_status = "rejected" if request.headers.get("x-praxis-key") else "missing"
+            raise
+        if listing:
+            if peer is self.iphone_sender:
+                self.iphone_status = "verified"
+            targets = list(self.shortcut_targets(peer))
+            if path == "/api/mail/ios/contacts":
+                # A display name or newline convention must never decide authentication.
+                return JSONResponse({"recipients": targets})
+            return PlainTextResponse("\n".join(targets))
+        try:
             await self.send(request, peer, shortcut=True)
-            return PlainTextResponse("Sent. Waiting for the recipient to save.")
-        raise HTTPException(404, "Unsupported shortcut action.")
+        except HTTPException:
+            if peer is self.iphone_sender and self.iphone_status != "waiting":
+                self.iphone_status = "failed"
+            raise
+        if peer is self.iphone_sender:
+            self.iphone_status = "sent"
+        return PlainTextResponse("Sent. Waiting for the recipient to save.")
 
     async def send(self, request: Request, peer: Member, *, shortcut=False):
         target = request.headers.get("x-praxis-to", "")

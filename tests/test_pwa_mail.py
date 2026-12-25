@@ -103,15 +103,27 @@ def test_iphone_workflow_has_one_empty_question_and_typed_photo():
     actions = workflow["WFWorkflowActions"]
     setup = actions[question["ActionIndex"]]["WFWorkflowActionParameters"]
     assert setup[question["ParameterKey"]] == question["DefaultValue"] == ""
-    pattern = actions[1]["WFWorkflowActionParameters"]["WFMatchTextPattern"]
-    assert re.fullmatch(pattern, PHONE + "|" + "x" * 43)
-    assert not re.fullmatch(pattern, "https://example.com:443|" + "x" * 43)
+    outputs = {
+        p["CustomOutputName"]: p
+        for step in actions if (p := step["WFWorkflowActionParameters"]).get("CustomOutputName")
+    }
+    remove = outputs["normalized"]["WFReplaceTextFind"]
+    address = outputs["localAddress"]["WFMatchTextPattern"]
+    secret = outputs["credential"]["WFMatchTextPattern"]
+    expected = PHONE + "|" + "x" * 43
+    assert re.sub(remove, "", "\ufeff " + PHONE + " \n|\u200b" + "x" * 43 + "\n") == expected
+    assert re.fullmatch(address, PHONE) and re.fullmatch(secret, "x" * 43)
+    assert not re.fullmatch(address, "https://example.com:443")
+    assert not re.fullmatch(secret, "x" * 42)
+    assert outputs["entered"]["WFAskActionPrompt"].startswith("Paste")
+    assert not workflow.get("WFWorkflowNoInputBehavior")
+    assert outputs["people"]["WFDictionaryKey"] == "recipients"
     requests = [
         action["WFWorkflowActionParameters"] for action in actions
         if action["WFWorkflowActionIdentifier"] == "is.workflow.actions.downloadurl"
     ]
     assert [req["WFHTTPMethod"] for req in requests] == ["GET", "POST"]
-    for req, route in zip(requests, ("recipients", "send"), strict=True):
+    for req, route in zip(requests, ("contacts", "send"), strict=True):
         assert req["WFURL"]["Value"]["string"] == "\ufffc/api/mail/ios/" + route
         header, = req["WFHTTPHeaders"]["Value"]["WFDictionaryFieldValueItems"]
         assert header["WFKey"]["Value"]["string"] == "X-Praxis-Key"
@@ -119,6 +131,61 @@ def test_iphone_workflow_has_one_empty_question_and_typed_photo():
     assert {f["WFKey"]["Value"]["string"]: f["WFItemType"] for f in fields} == {"to": 0, "file": 5}
     photo = next(f for f in fields if f["WFItemType"] == 5)
     assert photo["WFValue"]["Value"]["Value"]["Type"] == "ExtensionInput"
+
+
+def test_shortcut_branches_and_outputs_do_not_share_identifiers():
+    source = phone_setup.ROOT / "docs" / "PraxisMail.plist"
+    actions = plistlib.loads(source.read_bytes())["WFWorkflowActions"]
+    outputs = set()
+    groups = set()
+    stack = []
+    for action in actions:
+        p = action["WFWorkflowActionParameters"]
+        if "UUID" in p:
+            assert p["UUID"] not in outputs
+            outputs.add(p["UUID"])
+        if "GroupingIdentifier" in p:
+            group = p["GroupingIdentifier"]
+            if p["WFControlFlowMode"] == 0:
+                assert group not in groups
+                groups.add(group)
+                stack.append(group)
+            else:
+                assert group == stack.pop()
+    assert not stack and len(groups) >= 3
+
+
+def test_iphone_connection_check_distinguishes_issued_rejected_verified_and_sent(room):
+    setup, pc, phone, opened = room
+    assert pc.post(SETUP + "iphone-qr", headers=LOCAL).is_success
+    headers = {**LAN, "X-Praxis-Install": setup.mail.iphone_ticket}
+    key = phone.post(API + "iphone-install", headers=headers).json()["key"]
+
+    def state():
+        result = pc.get(SETUP + "state")
+        assert key not in result.text
+        return result.json()["iphoneStatus"]
+
+    contacts = API + "ios/contacts"
+    assert state() == "waiting"
+    assert phone.get(contacts).status_code == 401 and state() == "missing"
+    assert phone.get(contacts, headers={"X-Praxis-Key": "z" * 43}).json()["recipients"] == []
+    assert state() == "rejected"
+    guest = join(pc, phone, "Phone · 日本語")
+    auth = {"X-Praxis-Key": key}
+    targets = phone.get(contacts, headers=auth).json()["recipients"]
+    assert state() == "verified" and len(targets) == 2
+    assert not setup.mail.inbox and not opened
+    assert "iphoneStatus" not in phone.get(API + "state", headers=guest).json()
+    assert phone.post(API + "ios/send", headers=auth, content=b"bad").is_error
+    assert state() == "failed"
+    assert phone.post(
+        API + "ios/send", headers=auth, data={"to": targets[0]},
+        files={"file": ("test.jpg", b"picture", "image/jpeg")},
+    ).is_success
+    assert state() == "sent" and not opened
+    assert pc.post(SETUP + "iphone-revoke", headers=LOCAL).is_success
+    assert state() == "waiting"
 
 
 def test_iphone_qr_one_use_origin_expiry_cancel_and_replacement(room, monkeypatch):

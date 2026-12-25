@@ -7,15 +7,15 @@
   window.addEventListener("hashchange", () => {
     if (/^#[a-zA-Z0-9_-]{32}$/.test(location.hash)) location.reload();
   });
-  const install = get("install"), status = get("status");
+  const install = get("install"), repair = get("repair"), status = get("status");
   get("address").textContent = location.host;
   const expired = () => {
     ticket = setup = get("setup").value = "";
-    for (const id of ["again", "steps", "hint", "install"]) get(id).hidden = true;
+    for (const id of ["again", "steps", "hint", "install", "repair"]) get(id).hidden = true;
     status.textContent = "On your PC, open PraxisMail and scan a new iPhone QR.";
   };
   if (!/^[a-zA-Z0-9_-]{32}$/.test(ticket) || !isSecureContext) return expired();
-  install.disabled = false;
+  install.disabled = repair.disabled = false;
   async function redeem() {
     const response = await fetch("/api/mail/iphone-install", {
       method: "POST", cache: "no-store", redirect: "error", credentials: "omit",
@@ -31,7 +31,7 @@
   function done() {
     get("manual").hidden = true;
     get("setup").value = "";
-    status.textContent = "Setup copied. Keep it private.";
+    status.textContent = "Setup copied. Paste the whole line, including the part after |.";
   }
   get("copy").onclick = async () => {
     try {
@@ -44,8 +44,8 @@
       status.textContent = "Copy the selected text, then open the shortcut.";
     }
   };
-  install.onclick = async () => {
-    install.disabled = true;
+  async function configure(existing) {
+    install.disabled = repair.disabled = true;
     status.textContent = "Connecting…";
     // On Safari clipboard access must start during the tap, before the fetch resolves.
     const payload = redeem();
@@ -56,18 +56,25 @@
       copied = true;
     } catch { /* An explicit copy button also works on older versions of Safari. */ }
     if (!await ready) return expired();
-    install.hidden = true;
+    install.hidden = repair.hidden = true;
+    get("newSteps").hidden = get("downloadSection").hidden = existing;
+    get("repairSteps").hidden = get("editLink").hidden = !existing;
+    if (existing) get("download").removeAttribute("href");
     get("steps").hidden = get("again").hidden = false;
-    get("hint").textContent = "After adding, open Photos → Share → PraxisMail. Choose a recipient to send.";
+    get("hint").textContent = existing
+      ? "In Photos, share one photo to PraxisMail."
+      : "In Shortcuts, tap the new PraxisMail to test. If asked, paste again. No photo is sent during the test.";
     setTimeout(expired, 300000);
     if (copied) {
       done();
-      get("download").click();
+      if (!existing) get("download").click();
     } else {
       get("copy").textContent = "Copy setup";
       get("download").textContent = "Download shortcut";
-      status.textContent = "Tap Copy setup, then Download shortcut.";
+      status.textContent = existing ? "Tap Copy setup, then Edit PraxisMail." : "Tap Copy setup, then Download shortcut.";
     }
-  };
+  }
+  install.onclick = () => configure(false);
+  repair.onclick = () => configure(true);
   window.addEventListener("pagehide", expired);
 })();

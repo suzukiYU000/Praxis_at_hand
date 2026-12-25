@@ -2,7 +2,7 @@
 
 スマホをPCのトラックパッドやキーボードとして使えるPWAです。利用する人が自分のPCで起動し、スマホのホーム画面に追加します。APKやUSB接続は不要です。
 
-**プレビュー版 v0.5.0**　[変更履歴](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_CHANGELOG.md)　Ubuntu 24.04（X11）で操作を確認しています。Windows、iPhoneのSafari、AndroidのChromeは[対応OSと検証範囲](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_SUPPORT.md)をご確認ください。文章やファイルはPraxisMailで送れます。画面配信と従来の共有フォルダ機能は無効です。
+**プレビュー版 v0.5.1**　[変更履歴](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_CHANGELOG.md)　Ubuntu 24.04（X11）で操作を確認しています。Windows、iPhoneのSafari、AndroidのChromeは[対応OSと検証範囲](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_SUPPORT.md)をご確認ください。文章やファイルはPraxisMailで送れます。画面配信と従来の共有フォルダ機能は無効です。
 
 **配布用GitHub URL**
 
@@ -125,14 +125,23 @@ PCでPraxisを起動し、スマホと同じ信頼できるLANにつないでお
 
 1. PCのセットアップ画面で **PraxisMail → Add iPhone shortcut** を押します。表示されたQRは3分間、1回だけ使えます。画面を他人に見せないでください。
 2. iPhoneの標準カメラで読み取り、SafariでPCのアドレスを確認します。**Copy setup & download** を押し、ダウンロードを許可します。コピーに失敗した場合は **Copy setup → Download shortcut** の順に押します。
-3. Safariのダウンロード一覧か「ファイル」の「ダウンロード」で **PraxisMail.shortcut** を開きます。「ショートカットを設定」に進み、**Paste the setup from Praxis PC** の欄にペーストして追加します。コピーし直す場合は元のページで **Copy setup again** を押します。5分を過ぎたらPCで新しいQRを発行してください。
-4. 写真を1枚開き、**共有 → PraxisMail → 宛先** を選びます。初回の通信許可は自分のPCのアドレスを確認してから許可してください。**宛先を選ぶと送信**します。受信側が保存を承認するまではファイルに書き込みません。PCでの保存は **Save & show** です。
+3. Safariのダウンロード一覧か「ファイル」の「ダウンロード」で、今ダウンロードした **PraxisMail.shortcut** を開きます。「ショートカットを設定」で **Paste your setup here** の入力欄を長押しし、「ペースト」で1行すべてを貼り付けて追加します。更新時は同名の旧版を置き換えます。コピーし直す場合は元のページで **Copy setup again** を押します。5分を過ぎたらPCで新しいQRを発行してください。
+4. 「ショートカット」アプリで追加した **PraxisMail** をタップします。初回の通信許可は自分のPCのアドレスを確認してから許可してください。**Connected** と出れば接続成功です。この確認ではファイルは送信されません。
+5. 写真を1枚開き、**共有 → PraxisMail → 宛先** を選びます。**宛先を選ぶと送信**します。受信側が保存を承認するまではファイルに書き込みません。PCでの保存は **Save & show** です。
+
+#### 「Paste the setup from your PC」と表示されたら
+
+旧版のiPhone内で設定の確認に失敗したときの表示です。PCを操作するための8桁の登録は不要です。PCの **PraxisMail → Repair setup** で新しいQRを表示し、手順2から修正版を追加してください。旧版と新版の両方がある場合は、新しく追加した方を開きます。
+
+修正版で設定が空なら、実行時にSafariでコピーした1行をペーストできます。実行時の入力はその回だけ有効です。次回以降も使う場合は手順3の追加時にペーストしてください。既存のショートカットの設定だけ直す場合は、QRを読み取った画面で **Copy setup for existing shortcut → Edit PraxisMail** を選び、先頭の「テキスト」アクションの中身を置き換えます。
+
+PCの **Awaiting shortcut** は起動後にまだ接続を確認できていない状態です。**Connection verified** は宛先一覧の取得が成功したこと、**Key rejected** は送信専用キーが一致しなかったことを示します。設定内容は人に送らないでください。
 
 共有先に出ない場合は「ショートカット」でPraxisMailの詳細を開き、[「共有シートに表示」](https://support.apple.com/ja-jp/guide/shortcuts/apd163eb9f95/ios)を確認します。証明書や署名の警告が出たら続けないでください。
 
 **権限の管理**　設定には宛先一覧の取得と送信だけを許可するキーが含まれます。コピーした内容や設定後のショートカットは共有しないでください。共通ファイルには接続先もキーも入っていません。署名時はこの共通ファイルだけを[Shortcuty](https://sign.shortcuty.app/)経由で[Appleの検証](https://support.apple.com/ja-jp/guide/shortcuts/apdf01f8c054/ios)に送りました。利用時の設定や写真はこのPCに直接送られます。
 
-QR方式はPCごとに1つの設定を使います。未使用のQRは **Cancel QR**、発行済みのアクセスは **Revoke access** で取り消します。PCのアドレス変更や機種変更時は **Replace shortcut** で新しいQRを発行してください。新しい設定を取得すると以前のキーが失効します。iPhone上で古いショートカットを削除してもPC上のキーは失効しません。
+QR方式はPCごとに1つの設定を使います。未使用のQRは **Cancel QR**、発行済みのアクセスは **Revoke access** で取り消します。PCのアドレス変更や機種変更時は **Repair setup** で新しいQRを発行してください。新しい設定を取得すると以前のキーが失効します。iPhone上で古いショートカットを削除してもPC上のキーは失効しません。
 
 <details>
 <summary>従来の手動設定を使う場合</summary>

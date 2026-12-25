@@ -2,6 +2,12 @@
 
 配布ブランチは [codex/praxis-pwa](https://github.com/suzukiYU000/Praxis_at_hand/tree/codex/praxis-pwa) です。特定の版を取得する場合は [Gitタグ一覧](https://github.com/suzukiYU000/Praxis_at_hand/tags) から `pwa-v` で始まるタグを選びます。バージョン番号はPCのセットアップ画面右上と、接続後のスマホの **Settings** 下部で確認できます。
 
+## 0.5.1 — 2026-12-25
+
+- iPhoneのショートカットで条件分岐の識別子が重複していた問題を修正しました。貼り付け時の空白・改行を除き、設定が空でもその場でペーストできます。
+- 「ショートカット」でPraxisMailを開くと写真を送らず接続を確認できます。PC側はキーの発行と接続成功を区別します。宛先一覧の取得には表示名の形式に依存しないJSONを使います。
+- **既存のiPhoneはショートカットの更新が必要です。** PCの設定画面を再読み込みし、**PraxisMail → Repair setup** のQRから **Copy setup & download** を選び、設定をペーストして旧版を置き換えます。8桁の再登録は不要です。
+
 ## 0.5.0 — 2026-12-25
 
 - PCの **PraxisMail → Add iPhone shortcut** にiPhone用のQRを追加しました。Safariで **Copy setup & download** を押し、ダウンロードした署名済みの **PraxisMail.shortcut** を開きます。初回の設定欄に1回ペーストし、追加を確認してください。

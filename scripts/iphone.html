@@ -17,17 +17,20 @@
       <p class="monospace" id="address"></p>
       <p id="status" role="status">Share a photo or file with this PC or a connected phone. This shortcut can only list recipients and send.</p>
       <div id="steps" hidden>
-        <p>Open <strong>PraxisMail.shortcut</strong> in Downloads. Paste once when asked, then tap <strong>Add Shortcut</strong>.</p>
+        <p id="newSteps">Open <strong>PraxisMail.shortcut</strong> in Downloads. Tap <strong>Set Up Shortcut</strong> and paste the copied line when asked. Replace the old version if prompted.</p>
+        <p id="repairSteps" hidden>In Shortcuts, open <strong>PraxisMail → …</strong>. Replace the entire first <strong>Text</strong> action’s contents with the copied line and tap Done.</p>
       </div>
       <p><button class="primary-button" id="install" disabled>Copy setup &amp; download</button></p>
+      <p><button class="text-button" id="repair" disabled>Copy setup for existing shortcut</button></p>
       <div id="again" hidden>
-        <a href="/PraxisMail.shortcut" download="PraxisMail.shortcut" class="primary-button" id="download">Download again</a>
+        <p id="editLink" hidden><a class="primary-button" href="shortcuts://open-shortcut?name=PraxisMail">Edit PraxisMail</a></p>
+        <p id="downloadSection"><a href="/PraxisMail.shortcut" download="PraxisMail.shortcut" class="primary-button" id="download">Download again</a></p>
         <button id="copy" class="text-button">Copy setup again</button>
         <div id="manual" hidden>
           <input readonly id="setup" class="field-control" aria-label="Private shortcut setup" autocomplete="off" spellcheck="false">
         </div>
       </div>
-      <p id="hint">Only continue if you scanned the QR on your own PC. Keep the copied setup private.</p>
+      <p id="hint">Only use a QR from your own PC. Copying a new setup replaces the previous key. Keep it private.</p>
     </section>
   </main>
 </body>

@@ -1,4 +1,4 @@
-const CACHE = "praxis-shell-v43";
+const CACHE = "praxis-shell-v44";
 // Only public, versioned application files. Never cache pairing URLs, API
 // responses, credentials, screen frames, or user files.
 const ASSETS = [
@@ -11,7 +11,7 @@ const ASSETS = [
   "/static/icons/chevron-down.svg",
   "/static/appearance.js?v=1", "/static/fonts/PraxisSans-Medium.ttf",
   "/static/fonts/PraxisSans-Bold.ttf", "/static/base.css?v=8", "/static/mobile.css?v=36", "/static/mobile.js?v=70",
-  "/static/mail.js?v=3", "/static/mail.css?v=2",
+  "/static/mail.js?v=4", "/static/mail.css?v=2",
   "/static/shortcuts.css?v=1", "/static/shortcuts.js?v=1",
   "/static/boot.js?v=13", "/static/haptics.js?v=16", "/static/pwa.js?v=7",
   "/static/icon-192.png?v=2", "/static/icon-512.png", "/static/favicon.ico?v=2",

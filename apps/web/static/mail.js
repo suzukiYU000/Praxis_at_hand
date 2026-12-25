@@ -371,9 +371,20 @@
           if (!state.iphonePending) clearIphone();
           byId("iphoneCancel").hidden = !state.iphonePending;
           byId("iphoneRevoke").hidden = !state.iphoneLinked;
-          byId("iphoneState").textContent = state.iphoneLinked ? "Access enabled" : "";
+          const statuses = {
+            waiting: "Awaiting shortcut",
+            verified: "Connection verified",
+            missing: "No key received",
+            rejected: "Key rejected",
+            failed: "Transfer failed",
+            sent: "Received"
+          };
+          byId("iphoneState").textContent = state.iphoneLinked ? statuses[state.iphoneStatus] || "Key issued" : "";
           byId("iphoneAdd").textContent = state.iphonePending ? "New QR" :
-            state.iphoneLinked ? "Replace shortcut" : "Add iPhone shortcut";
+            state.iphoneLinked ? "Repair setup" : "Add iPhone shortcut";
+          byId("iphoneInstructions").textContent = state.iphoneLinked
+            ? "Tap Copy setup & download to update. Paste the whole line during setup, then tap the new shortcut to test."
+            : "Tap Copy setup & download. Paste the whole line in the setup field before adding the shortcut.";
         }
         byId("guestCount").textContent = String(state.guests);
         byId("mailEnd").hidden = !(state.guests || state.inviting);
@@ -396,8 +407,6 @@
     let pendingOpen = ["#mail", "#iphone"].includes(location.hash);
     const add = byId("iphoneAdd"), cancel = byId("iphoneCancel"), revoke = byId("iphoneRevoke");
     async function iphone(action) {
-      if (action === "qr" && !revoke.hidden &&
-          !confirm("Using this QR will replace the previous iPhone shortcut’s access.")) return;
       if (action === "revoke" && !confirm("Stop the QR-installed shortcut from sending?")) return;
       add.disabled = cancel.disabled = revoke.disabled = true;
       try {

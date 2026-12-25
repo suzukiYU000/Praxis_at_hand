@@ -14,6 +14,7 @@ import webbrowser
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import quote, unquote
 
 from fastapi import HTTPException
@@ -107,11 +108,30 @@ def filename(header: str) -> str:
     return name
 
 
-def save_to_downloads(name: str, data: bytes) -> dict:
+def mail_directory() -> Path:
     directory = user_downloads_path() / "PraxisMail"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if directory.is_symlink() or getattr(directory, "is_junction", lambda: False)():
         raise OSError("Unsafe destination")
+    return directory
+
+
+def show_directory(directory: Path) -> bool:
+    try:
+        open_path(directory)
+    except (OSError, PathOpenUnavailableError):
+        return False
+    return True
+
+
+def open_mail_folder() -> dict:
+    """Open only the fixed local destination, without accepting any deliveries."""
+    directory = mail_directory()
+    return {"path": str(directory), "opened": show_directory(directory)}
+
+
+def save_to_downloads(name: str, data: bytes) -> dict:
+    directory = mail_directory()
     for index in range(1000):
         target = directory / name
         if index:
@@ -126,39 +146,45 @@ def save_to_downloads(name: str, data: bytes) -> dict:
         except OSError:
             target.unlink(missing_ok=True)
             raise
-        try:
-            open_path(directory)
-            opened = True
-        except (OSError, PathOpenUnavailableError):
-            opened = False
-        return {"path": str(target), "opened": opened}
+        return {"path": str(target), "opened": show_directory(directory)}
     raise OSError("No free name")
 
 
 def notify_pc(url: str) -> None:
     """No private text, file name or remote URL in OS notifications."""
-    message = "Incoming delivery. Review it in PraxisMail."
+    message = "New delivery. Choose Save & show in PraxisMail to save it."
     try:
         if os.name == "nt":
             import ctypes
 
-            review = (
-                ctypes.windll.user32.MessageBoxW(
-                    None, "New delivery. Open PraxisMail to review it?", "PraxisMail", 0x40024
-                )
-                == 6
-            )
+            prompt = "New delivery. Open the PraxisMail folder and review the delivery?"
+            if ctypes.windll.user32.MessageBoxW(None, prompt, "PraxisMail", 0x40024) != 6:
+                return
         else:
             result = subprocess.run(
-                ["notify-send", "-a", "PraxisMail", "-A", "review=Review", "PraxisMail", message],
+                [
+                    "notify-send",
+                    "-a",
+                    "PraxisMail",
+                    "-A",
+                    "default=Open folder",
+                    "-A",
+                    "folder=Open folder",
+                    "PraxisMail",
+                    message,
+                ],
                 capture_output=True,
-                timeout=60,
+                timeout=TTL,
                 check=False,
             )
-            review = result.stdout.strip() == b"review"
-        if review:
+            if result.returncode or result.stdout.strip() not in (b"default", b"folder"):
+                return
+        try:
             webbrowser.open(url)
-    except (OSError, subprocess.TimeoutExpired, webbrowser.Error):
+        except (OSError, webbrowser.Error):
+            pass
+        open_mail_folder()
+    except (OSError, subprocess.TimeoutExpired):
         pass  # The local inbox also announces and retains the delivery.
 
 
@@ -522,6 +548,11 @@ class PraxisMail:
             return self.snapshot(recipient)
         if request.method != "POST":
             raise HTTPException(405, "Use POST.")
+        if pc and route == "open-folder":
+            try:
+                return await asyncio.to_thread(open_mail_folder)
+            except OSError:
+                raise HTTPException(409, "Check your Downloads folder and permissions.") from None
         if pc and route == "iphone-qr":
             self.iphone_ticket = secrets.token_urlsafe(24)
             self.iphone_until = time.monotonic() + IPHONE_TICKET_LIFE

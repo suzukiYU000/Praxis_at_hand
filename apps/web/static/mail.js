@@ -115,10 +115,29 @@
   function updateNotice() {
     if (!notice) return;
     notice.hidden = panel.open || !seen.size;
-    notice.textContent = "PraxisMail · " + seen.size + (seen.size === 1 ? " new delivery" : " new deliveries") + " · Review";
+    notice.textContent = "PraxisMail · " + seen.size + (seen.size === 1 ? " new delivery" : " new deliveries") +
+      (pc ? " · Open folder" : " · Review");
     entry.classList.toggle("has-mail", !notice.hidden);
   }
-  if (entry) entry.onclick = notice.onclick = reveal;
+  async function openFolder() {
+    const button = byId("mailOpenFolder");
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const answer = await request("open-folder");
+      if (!answer.opened) result("Open this folder manually · " + answer.path);
+      else result(seen.size ? "Folder opened. Choose Save & show to save a delivery." : "Opened · " + answer.path);
+    } catch (error) { result(error.message); }
+    finally { button.disabled = false; }
+  }
+  if (entry) {
+    entry.onclick = reveal;
+    notice.onclick = () => {
+      reveal();
+      if (pc) void openFolder();
+    };
+  }
+  if (pc) byId("mailOpenFolder").onclick = openFolder;
   panel.addEventListener("close", updateNotice);
   panel.querySelector("[data-close]").onclick = async () => {
     if (!guest) return panel.close();
@@ -383,7 +402,7 @@
           byId("iphoneAdd").textContent = state.iphonePending ? "New QR" :
             state.iphoneLinked ? "Repair setup" : "Add iPhone shortcut";
           byId("iphoneInstructions").textContent = state.iphoneLinked
-            ? "Tap Copy setup & download to update. Paste the whole line during setup, then tap the new shortcut to test."
+            ? "Seeing “Paste the setup copied in Safari”? Tap Copy setup only, return to the prompt, then paste and tap Done."
             : "Tap Copy setup & download. Paste the whole line in the setup field before adding the shortcut.";
         }
         byId("guestCount").textContent = String(state.guests);

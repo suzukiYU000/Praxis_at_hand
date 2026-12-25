@@ -11,7 +11,7 @@
   get("address").textContent = location.host;
   const expired = () => {
     ticket = setup = get("setup").value = "";
-    for (const id of ["again", "steps", "hint", "install", "repair"]) get(id).hidden = true;
+    for (const id of ["again", "steps", "hint", "install", "repairOption"]) get(id).hidden = true;
     status.textContent = "On your PC, open PraxisMail and scan a new iPhone QR.";
   };
   if (!/^[a-zA-Z0-9_-]{32}$/.test(ticket) || !isSecureContext) return expired();
@@ -56,13 +56,12 @@
       copied = true;
     } catch { /* An explicit copy button also works on older versions of Safari. */ }
     if (!await ready) return expired();
-    install.hidden = repair.hidden = true;
+    install.hidden = get("repairOption").hidden = true;
     get("newSteps").hidden = get("downloadSection").hidden = existing;
-    get("repairSteps").hidden = get("editLink").hidden = !existing;
-    if (existing) get("download").removeAttribute("href");
+    get("repairSteps").hidden = get("keepSetup").hidden = !existing;
     get("steps").hidden = get("again").hidden = false;
     get("hint").textContent = existing
-      ? "In Photos, share one photo to PraxisMail."
+      ? "If you opened PraxisMail by itself, Connected confirms the test. To send, share one photo from Photos."
       : "In Shortcuts, tap the new PraxisMail to test. If asked, paste again. No photo is sent during the test.";
     setTimeout(expired, 300000);
     if (copied) {
@@ -71,7 +70,7 @@
     } else {
       get("copy").textContent = "Copy setup";
       get("download").textContent = "Download shortcut";
-      status.textContent = existing ? "Tap Copy setup, then Edit PraxisMail." : "Tap Copy setup, then Download shortcut.";
+      status.textContent = existing ? "Tap Copy setup before returning to the prompt." : "Tap Copy setup, then Download shortcut.";
     }
   }
   install.onclick = () => configure(false);

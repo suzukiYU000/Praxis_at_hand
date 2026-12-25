@@ -2,6 +2,11 @@
 
 配布ブランチは [codex/praxis-pwa](https://github.com/suzukiYU000/Praxis_at_hand/tree/codex/praxis-pwa) です。特定の版を取得する場合は [Gitタグ一覧](https://github.com/suzukiYU000/Praxis_at_hand/tags) から `pwa-v` で始まるタグを選びます。バージョン番号はPCのセットアップ画面右上と、接続後のスマホの **Settings** 下部で確認できます。
 
+## 0.5.2 — 2026-12-25
+
+- PCの受信通知を押すと、PraxisMailの確認画面とダウンロード先のフォルダを開きます。PCの **Open folder** からも開けます。受信内容は **Save & show** を押すまで保存されません。
+- iPhoneで「Paste the setup copied in Safari」が表示されたとき、**Repair setup** のQRから **Copy setup only** で設定だけをコピーできます。実行時の入力と次回以降のための設定を分けて案内します。v0.5.1の署名済みショートカットを引き続き使えます。
+
 ## 0.5.1 — 2026-12-25
 
 - iPhoneのショートカットで条件分岐の識別子が重複していた問題を修正しました。貼り付け時の空白・改行を除き、設定が空でもその場でペーストできます。

@@ -414,24 +414,62 @@ def test_short_burst_keeps_latest_receipt_and_limits_spam(room):
     assert latest == {"id": ids[-1], "status": "waiting"}
 
 
-def test_desktop_notification_opens_only_the_review_page(monkeypatch):
+def test_open_folder_is_local_and_does_not_accept(room, tmp_path):
+    setup, pc, phone, opened = room
+    sender = join(pc, phone)
+    key = send(phone, sender, name="photo.jpg").json()["id"]
+    route = SETUP + "open-folder"
+    assert phone.post(API + "open-folder", headers=sender).status_code == 404
+    assert pc.post(route, headers=LAN).status_code == 403
+    assert pc.get(route).status_code == 405
+    assert not opened
+    directory = tmp_path / "downloads/PraxisMail"
+    response = pc.post(route, headers=LOCAL, json={"path": str(tmp_path)})
+    assert response.json() == {"opened": True, "path": str(directory)}
+    assert opened == [directory] and not list(directory.iterdir())
+    assert key in setup.mail.inbox
+    assert pc.post(SETUP + "save/" + key, headers=LOCAL).is_success
+    assert opened == [directory, directory]
+    assert (directory / "photo.jpg").read_bytes() == b"Hello"
+
+
+def test_open_folder_rejects_invalid_destination(room, tmp_path):
+    _, pc, _, opened = room
+    directory = tmp_path / "downloads/PraxisMail"
+    directory.parent.mkdir()
+    directory.touch()
+    assert pc.post(SETUP + "open-folder", headers=LOCAL).status_code == 409
+    assert not opened
+
+
+@pytest.mark.parametrize("action", [b"default", b"folder", b""])
+def test_desktop_notification_opens_folder_and_review_only_on_click(
+    room, tmp_path, monkeypatch, action
+):
     from types import SimpleNamespace
 
+    _, _, _, folders = room
     if mail.os.name != "nt":
 
         def notify(command, **kwargs):
-            assert command[0] == "notify-send" and "review=Review" in command
-            return SimpleNamespace(stdout=b"review\n")
+            assert command[0] == "notify-send"
+            assert "default=Open folder" in command and "folder=Open folder" in command
+            return SimpleNamespace(returncode=0, stdout=action + b"\n")
 
         monkeypatch.setattr(mail.subprocess, "run", notify)
     else:
         import ctypes
 
-        monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", lambda *args: 6)
+        monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", lambda *args: 6 if action else 7)
     opened = []
     monkeypatch.setattr(mail.webbrowser, "open", opened.append)
     mail.notify_pc(PC + "/setup#mail")
-    assert opened == [PC + "/setup#mail"]
+    directory = tmp_path / "downloads/PraxisMail"
+    if action:
+        assert opened == [PC + "/setup#mail"]
+        assert folders == [directory] and not list(directory.iterdir())
+    else:
+        assert not opened and not folders and not directory.exists()
 
 
 def test_save_succeeds_when_file_manager_unavailable(room, monkeypatch, tmp_path):
@@ -439,6 +477,7 @@ def test_save_succeeds_when_file_manager_unavailable(room, monkeypatch, tmp_path
         raise mail.PathOpenUnavailableError("offline")
 
     monkeypatch.setattr(mail, "open_path", unavailable)
+    assert not mail.open_mail_folder()["opened"]
     answer = mail.save_to_downloads("メモ.txt", b"ok")
     assert not answer["opened"]
     assert (tmp_path / "downloads/PraxisMail/メモ.txt").read_bytes() == b"ok"

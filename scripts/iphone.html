@@ -15,20 +15,29 @@
       <div class="app-mark"><img src="/static/icon-192.png?v=2" alt=""></div>
       <h1>PraxisMail</h1>
       <p class="monospace" id="address"></p>
-      <p id="status" role="status">Share a photo or file with this PC or a connected phone. This shortcut can only list recipients and send.</p>
+      <p id="status" role="status">This shortcut can list recipients and send a photo or file.</p>
+      <div id="repairOption">
+        <p>Seeing “Paste the setup copied in Safari”?</p>
+        <button class="text-button" id="repair" disabled>Copy setup only</button>
+      </div>
       <div id="steps" hidden>
         <p id="newSteps">Open <strong>PraxisMail.shortcut</strong> in Downloads. Tap <strong>Set Up Shortcut</strong> and paste the copied line when asked. Replace the old version if prompted.</p>
-        <p id="repairSteps" hidden>In Shortcuts, open <strong>PraxisMail → …</strong>. Replace the entire first <strong>Text</strong> action’s contents with the copied line and tap Done.</p>
+        <p id="repairSteps" hidden>Return to the prompt. Touch and hold the empty field, tap <strong>Paste</strong>, then <strong>Done</strong>. This works for one run.</p>
       </div>
       <p><button class="primary-button" id="install" disabled>Copy setup &amp; download</button></p>
-      <p><button class="text-button" id="repair" disabled>Copy setup for existing shortcut</button></p>
       <div id="again" hidden>
-        <p id="editLink" hidden><a class="primary-button" href="shortcuts://open-shortcut?name=PraxisMail">Edit PraxisMail</a></p>
-        <p id="downloadSection"><a href="/PraxisMail.shortcut" download="PraxisMail.shortcut" class="primary-button" id="download">Download again</a></p>
         <button id="copy" class="text-button">Copy setup again</button>
         <div id="manual" hidden>
           <input readonly id="setup" class="field-control" aria-label="Private shortcut setup" autocomplete="off" spellcheck="false">
         </div>
+        <p id="downloadSection"><a href="/PraxisMail.shortcut" download="PraxisMail.shortcut" class="primary-button" id="download">Download again</a></p>
+        <details id="keepSetup" hidden>
+          <summary>Save setup for future sends</summary>
+          <p>Open <strong>PraxisMail.shortcut</strong> in Downloads. Paste the same line during <strong>Set Up Shortcut</strong> and replace the old shortcut.</p>
+          <a href="/PraxisMail.shortcut" download="PraxisMail.shortcut">Download shortcut</a>
+          <p>Or replace the contents of the first <strong>Text</strong> action and tap Done.</p>
+          <a href="shortcuts://open-shortcut?name=PraxisMail">Edit PraxisMail</a>
+        </details>
       </div>
       <p id="hint">Only use a QR from your own PC. Copying a new setup replaces the previous key. Keep it private.</p>
     </section>

@@ -2,7 +2,7 @@
 
 スマホをPCのトラックパッドやキーボードとして使えるPWAです。利用する人が自分のPCで起動し、スマホのホーム画面に追加します。APKやUSB接続は不要です。
 
-**プレビュー版 v0.4.0**　[変更履歴](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_CHANGELOG.md)　Ubuntu 24.04（X11）で操作を確認しています。Windows、iPhoneのSafari、AndroidのChromeは[対応OSと検証範囲](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_SUPPORT.md)をご確認ください。文章やファイルはPraxisMailで送れます。画面配信と従来の共有フォルダ機能は無効です。
+**プレビュー版 v0.5.0**　[変更履歴](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_CHANGELOG.md)　Ubuntu 24.04（X11）で操作を確認しています。Windows、iPhoneのSafari、AndroidのChromeは[対応OSと検証範囲](https://github.com/suzukiYU000/Praxis_at_hand/blob/codex/praxis-pwa/docs/PWA_SUPPORT.md)をご確認ください。文章やファイルはPraxisMailで送れます。画面配信と従来の共有フォルダ機能は無効です。
 
 **配布用GitHub URL**
 
@@ -121,7 +121,23 @@ PCでPraxisを起動し、スマホと同じ信頼できるLANにつないでお
 
 ### iPhone
 
-iPhoneでは[Webアプリを直接共有先に登録できない](https://caniuse.com/mdn-manifests_webapp_share_target)ため、初回だけ標準の「ショートカット」で設定します。PCの操作用にペアリングしたiPhoneを使います。
+**初回だけQRを1回読み取り、設定を1回ペーストします。** PCを操作するためのペアリングは不要です。先に上の手順でこのPCの証明書を確認・登録し、PCとiPhoneを同じ信頼できるLANにつないでください。
+
+1. PCのセットアップ画面で **PraxisMail → Add iPhone shortcut** を押します。表示されたQRは3分間、1回だけ使えます。画面を他人に見せないでください。
+2. iPhoneの標準カメラで読み取り、SafariでPCのアドレスを確認します。**Copy setup & download** を押し、ダウンロードを許可します。コピーに失敗した場合は **Copy setup → Download shortcut** の順に押します。
+3. Safariのダウンロード一覧か「ファイル」の「ダウンロード」で **PraxisMail.shortcut** を開きます。「ショートカットを設定」に進み、**Paste the setup from Praxis PC** の欄にペーストして追加します。コピーし直す場合は元のページで **Copy setup again** を押します。5分を過ぎたらPCで新しいQRを発行してください。
+4. 写真を1枚開き、**共有 → PraxisMail → 宛先** を選びます。初回の通信許可は自分のPCのアドレスを確認してから許可してください。**宛先を選ぶと送信**します。受信側が保存を承認するまではファイルに書き込みません。PCでの保存は **Save & show** です。
+
+共有先に出ない場合は「ショートカット」でPraxisMailの詳細を開き、[「共有シートに表示」](https://support.apple.com/ja-jp/guide/shortcuts/apd163eb9f95/ios)を確認します。証明書や署名の警告が出たら続けないでください。
+
+**権限の管理**　設定には宛先一覧の取得と送信だけを許可するキーが含まれます。コピーした内容や設定後のショートカットは共有しないでください。共通ファイルには接続先もキーも入っていません。署名時はこの共通ファイルだけを[Shortcuty](https://sign.shortcuty.app/)経由で[Appleの検証](https://support.apple.com/ja-jp/guide/shortcuts/apdf01f8c054/ios)に送りました。利用時の設定や写真はこのPCに直接送られます。
+
+QR方式はPCごとに1つの設定を使います。未使用のQRは **Cancel QR**、発行済みのアクセスは **Revoke access** で取り消します。PCのアドレス変更や機種変更時は **Replace shortcut** で新しいQRを発行してください。新しい設定を取得すると以前のキーが失効します。iPhone上で古いショートカットを削除してもPC上のキーは失効しません。
+
+<details>
+<summary>従来の手動設定を使う場合</summary>
+
+PCを操作できるペアリング済みのiPhoneで設定します。**Share from Photos → Manual shortcut setup** を開きます。ここで発行するキーはQR方式とは別です。
 
 1. **Praxis PC → 封筒 → Share from Photos** で **Create key** を押します。以下のURLとキーはこの画面でコピーできます。キーは画面を閉じるか5分経つと再表示できません。
 2. 「ショートカット」で新規作成し、名前を **PraxisMail** にします。詳細で[「共有シートに表示」](https://support.apple.com/ja-jp/guide/shortcuts/apd163eb9f95/ios)をオンにし、受け取る種類に「イメージ」「ファイル」を選びます。
@@ -140,6 +156,8 @@ iPhoneでは[Webアプリを直接共有先に登録できない](https://canius
 設定後は **写真 → 共有 → PraxisMail** を選びます。**リストで宛先を選んだ時点で送信**します。取り消したい場合は選ぶ前に閉じてください。PCで受け取る場合は **Save & show** を押します。
 
 キーには宛先一覧の取得と送信だけが許可されます。キーを入れたショートカットを他人に共有しないでください。紛失時は **Revoke key** で無効にします。再発行すると旧キーは無効になるため、両方のヘッダを更新します。PCのIPアドレスが変わった場合は、証明書と接続先を確認し、両方のURLも更新してください。
+
+</details>
 
 ## ショートカットを編集する
 

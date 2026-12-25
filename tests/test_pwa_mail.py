@@ -1,6 +1,9 @@
 """PraxisMail end-to-end routes, using a temporary PC and simulated devices."""
 
+import hashlib
 import ipaddress
+import plistlib
+import re
 import time
 from urllib.parse import quote
 
@@ -8,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from praxis import mail
+from scripts import phone_setup
 from scripts.phone_setup import PhoneSetup
 
 PC = "http://127.0.0.1:8875"
@@ -70,6 +74,130 @@ def test_install_manifests_register_the_same_photo_target(room):
         files = target["params"]["files"][0]
         assert files["name"] == "files" and "image/*" in files["accept"]
     assert phone.get("/sw.js").status_code == 200
+
+
+def test_iphone_download_has_no_identity_and_only_works_over_https(room, monkeypatch):
+    setup, pc, phone, _ = room
+    for path in ("/iphone", "/iphone.js", "/PraxisMail.shortcut"):
+        assert pc.get(path).status_code == 404
+        assert phone.get(path).status_code == 200
+        assert phone.get(path).headers["cache-control"] == "private, no-store"
+        assert phone.get("http://192.168.1.10:8875" + path).status_code == 404
+    file = phone.get("/PraxisMail.shortcut")
+    assert file.headers["content-disposition"] == 'attachment; filename="PraxisMail.shortcut"'
+    assert file.content.startswith(b"AEA1")
+    assert hashlib.sha256(file.content).hexdigest() == phone_setup.SHORTCUT_SHA256
+    assert not setup.mail.iphone_ticket and not setup.mail.runtime.store.config.mail_iphone_hash
+    monkeypatch.setattr(phone_setup, "SHORTCUT_SHA256", "0" * 64)
+    assert phone.get("/PraxisMail.shortcut").status_code == 503
+    pc.post("/setup/stop", headers=LOCAL)
+    assert phone.get("/PraxisMail.shortcut").status_code == 404
+
+
+def test_iphone_workflow_has_one_empty_question_and_typed_photo():
+    source = phone_setup.ROOT / "docs" / "PraxisMail.plist"
+    workflow = plistlib.loads(source.read_bytes())
+    assert workflow["WFWorkflowTypes"] == ["ActionExtension"]
+    assert "WFImageContentItem" in workflow["WFWorkflowInputContentItemClasses"]
+    question, = workflow["WFWorkflowImportQuestions"]
+    actions = workflow["WFWorkflowActions"]
+    setup = actions[question["ActionIndex"]]["WFWorkflowActionParameters"]
+    assert setup[question["ParameterKey"]] == question["DefaultValue"] == ""
+    pattern = actions[1]["WFWorkflowActionParameters"]["WFMatchTextPattern"]
+    assert re.fullmatch(pattern, PHONE + "|" + "x" * 43)
+    assert not re.fullmatch(pattern, "https://example.com:443|" + "x" * 43)
+    requests = [
+        action["WFWorkflowActionParameters"] for action in actions
+        if action["WFWorkflowActionIdentifier"] == "is.workflow.actions.downloadurl"
+    ]
+    assert [req["WFHTTPMethod"] for req in requests] == ["GET", "POST"]
+    for req, route in zip(requests, ("recipients", "send"), strict=True):
+        assert req["WFURL"]["Value"]["string"] == "\ufffc/api/mail/ios/" + route
+        header, = req["WFHTTPHeaders"]["Value"]["WFDictionaryFieldValueItems"]
+        assert header["WFKey"]["Value"]["string"] == "X-Praxis-Key"
+    fields = requests[1]["WFFormValues"]["Value"]["WFDictionaryFieldValueItems"]
+    assert {f["WFKey"]["Value"]["string"]: f["WFItemType"] for f in fields} == {"to": 0, "file": 5}
+    photo = next(f for f in fields if f["WFItemType"] == 5)
+    assert photo["WFValue"]["Value"]["Value"]["Type"] == "ExtensionInput"
+
+
+def test_iphone_qr_one_use_origin_expiry_cancel_and_replacement(room, monkeypatch):
+    setup, pc, phone, _ = room
+    install = API + "iphone-install"
+    assert pc.post(SETUP + "iphone-qr").status_code == 403
+    assert phone.post(SETUP + "iphone-qr", headers=LAN).status_code == 404
+    assert phone.post(API + "iphone-qr", headers=join(pc, phone)).status_code == 404
+    urls = []
+    monkeypatch.setattr(phone_setup, "_qr_data_url", lambda url: urls.append(url) or "qr")
+
+    def qr():
+        assert pc.post(SETUP + "iphone-qr", headers=LOCAL).json() == {"qr": "qr"}
+        address, ticket = urls.pop().split("#")
+        assert address == PHONE + "/iphone" and len(ticket) == 32
+        assert ticket not in pc.get(SETUP + "state").text
+        return {"X-Praxis-Install": ticket}
+
+    first = qr()
+    second = qr()
+    assert phone.post(install, headers={**LAN, **first}).status_code == 410
+    assert phone.post(install, headers=second).status_code == 403
+    assert phone.post(install, headers={**LOCAL, **second}).status_code == 403
+    assert phone.post(install, headers=LAN).status_code == 410
+    setup.mail.iphone_until = time.monotonic() - 1
+    assert phone.post(install, headers={**LAN, **second}).status_code == 410
+    third = qr()
+    assert pc.post(SETUP + "iphone-cancel", headers=LOCAL).is_success
+    assert phone.post(install, headers={**LAN, **third}).status_code == 410
+    ticket = qr()
+    assert phone.get("/iphone").is_success
+    assert pc.get(SETUP + "state").json()["iphonePending"]
+    key = phone.post(install, headers={**LAN, **ticket}).json()["key"]
+    assert len(key) == 43 and key not in setup.mail.runtime.store.config.model_dump_json()
+    assert phone.post(install, headers={**LAN, **ticket}).status_code == 410
+    assert not pc.get(SETUP + "state").json()["iphonePending"]
+    next_ticket = qr()
+    native = {"X-Praxis-Key": key}
+    assert phone.get(API + "ios/recipients", headers=native).is_success
+    assert phone.post(install, headers={**LAN, **next_ticket}).is_success
+    assert phone.get(API + "ios/recipients", headers=native).status_code == 401
+
+
+def test_iphone_shortcut_only_lists_and_sends_until_revoked(room):
+    setup, pc, phone, opened = room
+
+    def link():
+        assert pc.post(SETUP + "iphone-qr", headers=LOCAL).is_success
+        headers = {**LAN, "X-Praxis-Install": setup.mail.iphone_ticket}
+        return phone.post(API + "iphone-install", headers=headers).json()["key"]
+
+    key = link()
+    auth = {"X-Praxis-Key": key}
+    assert not setup.mail.runtime.store.config.devices
+    for path in (API + "state", "/api/mobile/bootstrap"):
+        denied = phone.get(path, headers={"Authorization": "Bearer " + key})
+        assert denied.status_code == 401
+    pc.post("/setup/stop", headers=LOCAL)
+    pc.post("/setup/start", headers=LOCAL)
+    guest = join(pc, phone, "Guest")
+    target = API + "ios/recipients"
+    labels = phone.get(target, headers=auth).text.splitlines()
+    assert len(labels) == 2 and labels[0].endswith(" · PC") and labels[1].startswith("Guest · ")
+    assert len(phone.get(API + "state", headers=guest).json()["recipients"]) == 1
+    for label in labels:
+        result = phone.post(
+            API + "ios/send", headers=auth, data={"to": label},
+            files={"file": ("旅.heic", b"photo", "image/heic")},
+        )
+        assert result.is_success
+    assert pc.get(SETUP + "state").json()["items"][0]["name"] == "旅.heic"
+    assert phone.get(API + "state", headers=guest).json()["items"][0]["name"] == "旅.heic"
+    assert not opened
+    assert pc.post(SETUP + "iphone-revoke", headers=LOCAL).is_success
+    assert phone.get(target, headers=auth).status_code == 401
+    auth = {"X-Praxis-Key": link()}
+    pc.post("/setup/forget", headers=LOCAL)
+    pc.post("/setup/start", headers=LOCAL)
+    assert phone.get(target, headers=auth).status_code == 401
 
 
 def test_inbox_is_local_and_never_saves_until_confirmed(room, tmp_path):

@@ -34,6 +34,7 @@ TTL = 600
 PRESENCE = 15
 GUEST_IDLE = 600
 GUEST_LIFE = 3600
+IPHONE_TICKET_LIFE = 180
 
 
 class ShortcutForm(MultiPartParser):
@@ -193,6 +194,10 @@ class PraxisMail:
         self.members: dict[str, Member] = {}
         self.guests: dict[str, str] = {}
         self.receipts: dict[str, dict] = {}
+        self.iphone_ticket = ""
+        self.iphone_until = 0.0
+        # This sender never appears in the recipient list or guest sessions.
+        self.iphone_sender = Member("iphone-shortcut", "iPhone · Shortcut", 0)
         self.invite = ""
         self.until = 0.0
         self.attempts = 0
@@ -203,6 +208,7 @@ class PraxisMail:
 
     def close(self):
         self.closed = True
+        self.iphone_ticket = ""
         self.members.clear()
         self.guests.clear()
         self.receipts.clear()
@@ -223,6 +229,8 @@ class PraxisMail:
 
     def prune(self):
         now = time.monotonic()
+        if now >= self.iphone_until:
+            self.iphone_ticket = ""
         if now >= self.until:
             self.invite = ""
         for key, item in list(self.inbox.items()):
@@ -303,7 +311,13 @@ class PraxisMail:
             if d.recipient == recipient
         ]
         if recipient == PC:
-            return {"items": items, "guests": len(self.guests), "inviting": bool(self.invite)}
+            return {
+                "items": items,
+                "guests": len(self.guests),
+                "inviting": bool(self.invite),
+                "iphonePending": bool(self.iphone_ticket),
+                "iphoneLinked": bool(self.runtime.store.config.mail_iphone_hash),
+            }
         return {
             "items": items,
             "me": self.members[recipient].label,
@@ -313,10 +327,32 @@ class PraxisMail:
             "maxText": MAX_TEXT,
         }
 
+    def set_iphone_key(self, key: str):
+        self.iphone_ticket = ""
+        self.runtime.store.mutate(
+            lambda config: setattr(config, "mail_iphone_hash", hash_secret(key) if key else None)
+        )
+
+    def redeem_iphone_ticket(self, request: Request):
+        self.prune()
+        ticket = request.headers.get("x-praxis-install", "")
+        if (
+            self.closed or not self.iphone_ticket or not ticket.isascii()
+            or not secrets.compare_digest(self.iphone_ticket, ticket)
+        ):
+            raise HTTPException(410, "Scan a new QR on your PC.")
+        # No await between validation and consumption. Never embed this key in a URL.
+        key = secrets.token_urlsafe(32)
+        self.set_iphone_key(key)
+        return {"key": key}
+
     def shortcut_owner(self, request: Request) -> Member:
         # Apple Shortcuts has a separate send-only key. It is never a session token.
         secret = request.headers.get("x-praxis-key", "")
         if not self.closed and 32 <= len(secret) <= 96:
+            digest = self.runtime.store.config.mail_iphone_hash
+            if digest and verify_secret(secret, digest):
+                return self.iphone_sender
             for device in self.runtime.store.config.devices:
                 if (
                     device.enabled
@@ -421,7 +457,8 @@ class PraxisMail:
             self.inbox[key] = Delivery(
                 peer.id, peer.label, target, name, bytes(body), is_text, time.monotonic() + TTL
             )
-            self.receipts[peer.id] = {"id": key, "status": "waiting"}
+            if peer is not self.iphone_sender:
+                self.receipts[peer.id] = {"id": key, "status": "waiting"}
             if (
                 target == PC
                 and not self.runtime.mock_input
@@ -439,6 +476,8 @@ class PraxisMail:
     async def handle(self, request: Request, *, pc: bool):
         self.prune()
         route = request.url.path.removeprefix("/setup/mail/" if pc else "/api/mail/")
+        if not pc and route == "iphone-install" and request.method == "POST":
+            return self.redeem_iphone_ticket(request)
         if not pc and route == "join" and request.method == "POST":
             try:
                 name = _clean(
@@ -457,6 +496,16 @@ class PraxisMail:
             return self.snapshot(recipient)
         if request.method != "POST":
             raise HTTPException(405, "Use POST.")
+        if pc and route == "iphone-qr":
+            self.iphone_ticket = secrets.token_urlsafe(24)
+            self.iphone_until = time.monotonic() + IPHONE_TICKET_LIFE
+            return {"ticket": self.iphone_ticket}
+        if pc and route == "iphone-cancel":
+            self.iphone_ticket = ""
+            return {}
+        if pc and route == "iphone-revoke":
+            self.set_iphone_key("")
+            return {}
         if peer and peer.device and route in ("share-key", "revoke-key"):
             secret = secrets.token_urlsafe(32) if route == "share-key" else ""
 

@@ -2,6 +2,12 @@
 
 配布ブランチは [codex/praxis-pwa](https://github.com/suzukiYU000/Praxis_at_hand/tree/codex/praxis-pwa) です。特定の版を取得する場合は [Gitタグ一覧](https://github.com/suzukiYU000/Praxis_at_hand/tags) から `pwa-v` で始まるタグを選びます。バージョン番号はPCのセットアップ画面右上と、接続後のスマホの **Settings** 下部で確認できます。
 
+## 0.5.0 — 2026-12-25
+
+- PCの **PraxisMail → Add iPhone shortcut** にiPhone用のQRを追加しました。Safariで **Copy setup & download** を押し、ダウンロードした署名済みの **PraxisMail.shortcut** を開きます。初回の設定欄に1回ペーストし、追加を確認してください。
+- QRは1回限り、発行から3分間有効です。設定には送信専用キーを使い、宛先一覧の取得と送信だけを許可します。PCの **Revoke access** で無効にできます。従来の手動設定も利用できます。
+- PCのセットアップ画面は再読み込みしてください。スマホで新しい案内を見るには **PC名 → Update → Update and restart** を選びます。
+
 ## 0.4.0 — 2026-12-25
 
 - Androidの対応環境で、写真などの共有先にインストールした **Praxis PC** を追加できるようにしました。写真を選んでから宛先を指定し、**Send** で送ります。

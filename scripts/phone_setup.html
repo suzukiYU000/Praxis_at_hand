@@ -104,6 +104,20 @@
   <p id="mailResult" role="status"></p>
   <div id="mailInbox"></div>
   <p id="mailEmpty">No deliveries waiting.</p>
+  <div class="mail-invite" id="iphoneSetup">
+    <div class="mail-head"><strong>iPhone shortcut</strong><span id="iphoneState"></span></div>
+    <p>Send from Photos and Files. Use your own iPhone with this PC’s certificate installed.</p>
+    <div id="iphoneInvite" hidden>
+      <img id="iphoneQR" width="276" height="276" alt="One-time QR for the PraxisMail shortcut">
+      <p>Scan in Camera. Keep this QR private. One use · 3 min.</p>
+      <p>Tap <b>Copy setup &amp; download</b>. Open the file, paste the setup once and add the shortcut.</p>
+    </div>
+    <div class="mail-row">
+      <button id="iphoneAdd" type="button" class="primary">Add iPhone shortcut</button>
+      <button id="iphoneCancel" type="button" hidden>Cancel QR</button>
+      <button id="iphoneRevoke" type="button" hidden>Revoke access</button>
+    </div>
+  </div>
   <div class="mail-invite">
     <div class="mail-head"><strong>Mail-only phones</strong><span id="guestCount"></span></div>
     <p>Guests can send and receive without controlling this PC.</p>

@@ -38,6 +38,12 @@ CERT_LIFETIME = 15 * 60
 CODE_LIFETIME = 180
 CODE_ATTEMPTS = 5
 DATA = Path(user_data_dir("PraxisPreview", "PraxisPreview")) / "pwa"
+IPHONE_FILES = {
+    "/iphone": ("iphone.html", "text/html"),
+    "/iphone.js": ("iphone.js", "text/javascript"),
+    "/PraxisMail.shortcut": ("PraxisMail.shortcut", "application/octet-stream"),
+}
+SHORTCUT_SHA256 = "aabd4e5b4b180cc2ec224005764bc4f02e0273936c1b06a28b030788c61c7b7f"
 HEADERS = {
     "Cache-Control": "private, no-store",
     "X-Content-Type-Options": "nosniff",
@@ -400,6 +406,10 @@ class PhoneSetup:
         if isinstance(result, Response):
             result.headers.update(HEADERS)
             return result
+        if pc and "ticket" in result:
+            # Only the fragment contains the one-use grant. It never reaches a GET log.
+            url = f"https://{self.secure}/iphone#{result['ticket']}"
+            result = {"qr": _qr_data_url(url)}
         if pc and "code" in result:
             result["url"] = f"https://{self.secure}/static/mail.html"
             result["qr"] = _qr_data_url(result["url"])
@@ -441,7 +451,12 @@ class PhoneSetup:
             elif path == "/setup/forget" and self.pwa_only and self.web:
                 store = self.web.state.runtime.store
                 await self.stop_web()
-                store.mutate(lambda config: config.devices.clear())
+
+                def forget(config):
+                    config.devices.clear()
+                    config.mail_iphone_hash = None
+
+                store.mutate(forget)
             elif path == "/setup/start":
                 if self.web_host != str(self.interface.ip):
                     await self.start_web(str(self.interface.ip))
@@ -518,6 +533,15 @@ class PhoneSetup:
                 "/api/watch", "/api/mobile/watch", "/docs", "/redoc", "/openapi.json", "/pair",
             )))
         ):
+            if secure and http and path in IPHONE_FILES and req.method in ("GET", "HEAD"):
+                name, mime = IPHONE_FILES[path]
+                data = (ROOT / "scripts" / name).read_bytes()
+                headers = dict(HEADERS)
+                if name == "PraxisMail.shortcut":
+                    if hashlib.sha256(data).hexdigest() != SHORTCUT_SHA256:
+                        return await Response(status_code=503, headers=headers)(scope, receive, send)
+                    headers["Content-Disposition"] = 'attachment; filename="PraxisMail.shortcut"'
+                return await Response(data, media_type=mime, headers=headers)(scope, receive, send)
             if secure and http and path == "/api/pair-code":
                 response = await self.exchange_code(req)
                 return await response(scope, receive, send)

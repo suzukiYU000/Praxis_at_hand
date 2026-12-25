@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>PraxisMail · Add to iPhone</title>
+  <link rel="icon" href="/static/favicon.ico?v=2">
+  <link rel="stylesheet" href="/static/base.css?v=8">
+  <link rel="stylesheet" href="/static/mobile.css?v=36">
+  <script defer src="/iphone.js"></script>
+</head>
+<body class="mobile-body">
+  <main class="connection-screen">
+    <section class="connection-card">
+      <div class="app-mark"><img src="/static/icon-192.png?v=2" alt=""></div>
+      <h1>PraxisMail</h1>
+      <p class="monospace" id="address"></p>
+      <p id="status" role="status">Share a photo or file with this PC or a connected phone. This shortcut can only list recipients and send.</p>
+      <div id="steps" hidden>
+        <p>Open <strong>PraxisMail.shortcut</strong> in Downloads. Paste once when asked, then tap <strong>Add Shortcut</strong>.</p>
+      </div>
+      <p><button class="primary-button" id="install" disabled>Copy setup &amp; download</button></p>
+      <div id="again" hidden>
+        <a href="/PraxisMail.shortcut" download="PraxisMail.shortcut" class="primary-button" id="download">Download again</a>
+        <button id="copy" class="text-button">Copy setup again</button>
+        <div id="manual" hidden>
+          <input readonly id="setup" class="field-control" aria-label="Private shortcut setup" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+      <p id="hint">Only continue if you scanned the QR on your own PC. Keep the copied setup private.</p>
+    </section>
+  </main>
+</body>
+</html>

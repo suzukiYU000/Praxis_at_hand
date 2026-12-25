@@ -219,14 +219,16 @@
     guide.innerHTML = [
       '<summary>Share from Photos</summary>',
       '<p><strong>Android</strong> · Install Praxis PC in Chrome. Share a photo to Praxis PC or Praxis, choose a recipient, then tap Send.</p>',
-      '<p><strong>iPhone</strong> · Create a shortcut named PraxisMail. Turn on Show in Share Sheet and accept images and files.</p>',
+      '<p><strong>iPhone</strong> · On the PC, open PraxisMail → Add iPhone shortcut. Scan the QR with Camera, tap Copy setup &amp; download, open the file and paste once.</p>',
+      '<details><summary>Manual shortcut setup</summary>',
+      '<p>Create a shortcut named PraxisMail. Turn on Show in Share Sheet and accept images and files.</p>',
       '<ol><li>Get Contents of URL · GET</li><li>Split Text · New Lines</li><li>Choose from List</li>',
       '<li>Get Contents of URL · POST. Set Request Body to Form.</li></ol>',
       '<p>Form fields · <b>to</b> (Text) = Chosen Item, <b>file</b> (File) = Shortcut Input.</p>',
       '<p>Add the same <b>X-Praxis-Key</b> header to both requests. The key lists recipients and sends only. Keep it private.</p>',
       '<button type="button" class="secondary-button" data-create>Create key</button>',
       '<button type="button" class="text-button destructive" data-revoke>Revoke key</button>',
-      '<div data-secret hidden></div><p data-status role="status"></p>'
+      '<div data-secret hidden></div><p data-status role="status"></p></details>'
     ].join("");
     panel.append(guide);
     const status = guide.querySelector("[data-status]");
@@ -330,7 +332,7 @@
   function reset() {
     live = false;
     renderInbox([]);
-    if (pc) clearInvite();
+    if (pc) { clearInvite(); clearIphone(); }
     if (!guest && panel.open) panel.close();
     if (!pc) {
       currentDelivery = "";
@@ -342,6 +344,11 @@
     }
     result("");
   }
+  function clearIphone() {
+    byId("iphoneInvite").hidden = true;
+    byId("iphoneQR").removeAttribute("src");
+  }
+  let iphoneRevision = 0;
   async function refresh() {
     if (!active || busy || document.hidden) return;
     const token = readToken();
@@ -352,6 +359,7 @@
       return;
     }
     busy = true;
+    const revision = iphoneRevision;
     try {
       const state = await request("state");
       if (!active || token !== readToken()) return;
@@ -359,6 +367,14 @@
       live = true;
       renderInbox(state.items);
       if (pc) {
+        if (revision === iphoneRevision) {
+          if (!state.iphonePending) clearIphone();
+          byId("iphoneCancel").hidden = !state.iphonePending;
+          byId("iphoneRevoke").hidden = !state.iphoneLinked;
+          byId("iphoneState").textContent = state.iphoneLinked ? "Access enabled" : "";
+          byId("iphoneAdd").textContent = state.iphonePending ? "New QR" :
+            state.iphoneLinked ? "Replace shortcut" : "Add iPhone shortcut";
+        }
         byId("guestCount").textContent = String(state.guests);
         byId("mailEnd").hidden = !(state.guests || state.inviting);
         if (!state.inviting) clearInvite();
@@ -377,7 +393,32 @@
   }
 
   if (pc) {
-    let pendingOpen = location.hash === "#mail";
+    let pendingOpen = ["#mail", "#iphone"].includes(location.hash);
+    const add = byId("iphoneAdd"), cancel = byId("iphoneCancel"), revoke = byId("iphoneRevoke");
+    async function iphone(action) {
+      if (action === "qr" && !revoke.hidden &&
+          !confirm("Using this QR will replace the previous iPhone shortcut’s access.")) return;
+      if (action === "revoke" && !confirm("Stop the QR-installed shortcut from sending?")) return;
+      add.disabled = cancel.disabled = revoke.disabled = true;
+      try {
+        const reply = await request("iphone-" + action);
+        iphoneRevision++;
+        clearIphone();
+        if (action === "qr") {
+          byId("iphoneQR").src = reply.qr;
+          byId("iphoneInvite").hidden = cancel.hidden = false;
+          byId("iphoneSetup").scrollIntoView({block: "nearest"});
+        } else cancel.hidden = true;
+        void refresh();
+      } catch (error) { result(error.message); }
+      finally { add.disabled = cancel.disabled = revoke.disabled = false; }
+    }
+    add.onclick = () => iphone("qr");
+    cancel.onclick = () => iphone("cancel");
+    revoke.onclick = () => iphone("revoke");
+    window.addEventListener("hashchange", () => {
+      if (active && ["#mail", "#iphone"].includes(location.hash)) reveal();
+    });
     byId("mailInvite").onclick = async () => {
       const button = byId("mailInvite");
       button.disabled = true;

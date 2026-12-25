@@ -254,6 +254,8 @@ class ShortcutPin(BaseModel, extra="forbid", strict=True):
 class AppConfig(BaseModel):
     schema_version: int = 6
     server: ServerSettings = Field(default_factory=ServerSettings)
+    # The QR-installed iPhone shortcut has no Device, session or control rights.
+    mail_iphone_hash: str | None = None
     devices: list[Device] = Field(default_factory=list)
     action_presets: list[ActionPreset] = Field(default_factory=list)
     desktop_shortcuts: list[ShortcutPin] = Field(default_factory=list, max_length=6)
